@@ -74,7 +74,9 @@ func runLogin(cmd *cobra.Command, args []string) error {
 
 	fmt.Println(ui.InfoMsg(fmt.Sprintf("Pairing with desktop v%s (protocol %s)...", hs.ProductVersion, hs.ProtocolVersion)))
 
-	if err := desktopbridge.OpenDeepLink(url); err != nil {
+	if err := desktopbridge.RegisterPairRequest(ctx, ep, nonce, hostname, cliVersion, platform); err == nil {
+		fmt.Println(ui.InfoMsg("Approve the pairing request in the desktop modal."))
+	} else if err := desktopbridge.OpenDeepLink(url); err != nil {
 		// Headless or launcher missing — fall back to printing the URL.
 		// H1 from the 2026-05-27 security review: refuse to print a
 		// nonce-bearing URL in CI environments where stdout is harvested

@@ -51,6 +51,42 @@ func BuildPairURL(nonce, agentName, cliVersion, cliPlatform string) string {
 	return "zypheron://pair?" + q.Encode()
 }
 
+// localSecretHeader is the loopback credential the desktop requires before it
+// will show the pairing modal. The value comes from desktop.json.
+const localSecretHeader = "X-Zypheron-Local-Secret"
+
+// RegisterPairRequest asks the already-discovered loopback Desktop instance
+// to surface its trusted approval modal without relying on OS URL handlers.
+func RegisterPairRequest(ctx context.Context, ep *EndpointFile, nonce, agentName, cliVersion, cliPlatform string) error {
+	if ep == nil || ep.LocalSecret == "" {
+		return errors.New("register pair request: desktop local secret missing")
+	}
+	body := map[string]string{
+		"nonce": nonce, "agent_name": agentName,
+		"cli_version": cliVersion, "cli_platform": cliPlatform,
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("marshal pair registration: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.URL+"/v1/auth/pair/request", bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("build pair registration: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "zypheron-cli/"+ClientVersion)
+	req.Header.Set(localSecretHeader, ep.LocalSecret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("register pair request: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("register pair request: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // RequestPair is the long-poll companion to OpenDeepLink. It POSTs to
 // /v1/auth/pair which blocks until the user approves the modal, denies it,
 // or the nonce TTL elapses. The five-minute context inside this call matches

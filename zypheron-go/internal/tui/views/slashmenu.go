@@ -52,13 +52,13 @@ var SlashMenuItems = []SlashMenuItem{
 
 	// Settings & Config
 	{Command: "/apis", Description: "Configure API keys", Usage: "/apis", Icon: "", Category: "Settings"},
-	{Command: "/settings", Description: "General settings", Usage: "/settings", Icon: "", Category: "Settings"},
+	{Command: "/settings", Description: "Open IDE model and settings controls", Usage: "/settings", Icon: "", Category: "Settings"},
 	{Command: "/providers", Description: "AI provider settings", Usage: "/providers", Icon: "", Category: "Settings"},
 
 	// Account
 	{Command: "/account", Description: "Account management", Usage: "/account", Icon: "", Category: "Account"},
 	{Command: "/plan", Description: "View subscription plan", Usage: "/plan", Icon: "", Category: "Account"},
-	{Command: "/upgrade", Description: "Upgrade account", Usage: "/upgrade", Icon: "", Category: "Account"},
+	{Command: "/upgrade", Description: "IDE is free; open its controls", Usage: "/upgrade", Icon: "", Category: "Account"},
 	{Command: "/usage", Description: "View token usage", Usage: "/usage", Icon: "", Category: "Account"},
 
 	// Tools
@@ -167,80 +167,99 @@ func (m *SlashMenu) applyFilter() {
 	}
 }
 
-func (m SlashMenu) View() string {
+type slashRenderLine struct {
+	text string
+	item int
+}
+
+func (m SlashMenu) renderLines() []slashRenderLine {
 	if !m.isOpen || len(m.filtered) == 0 {
-		return ""
+		return nil
 	}
 
-	// Build menu items (show max 8)
 	maxItems := 8
 	if len(m.filtered) < maxItems {
 		maxItems = len(m.filtered)
 	}
 
-	// Calculate start index for scrolling
 	startIdx := 0
 	if m.selected >= maxItems {
 		startIdx = m.selected - maxItems + 1
 	}
 
-	var lines []string
+	var lines []slashRenderLine
 	currentCategory := ""
 
 	for i := startIdx; i < startIdx+maxItems && i < len(m.filtered); i++ {
 		item := m.filtered[i]
-
-		// Category header (only show if different from previous)
 		if item.Category != currentCategory {
 			currentCategory = item.Category
-			categoryLine := styles.MutedStyle.Render("  " + currentCategory)
-			lines = append(lines, categoryLine)
+			lines = append(lines, slashRenderLine{
+				text: styles.MutedStyle.Render("  " + currentCategory),
+				item: -1,
+			})
 		}
 
-		// Item
 		icon := item.Icon
 		if icon == "" {
 			icon = " "
 		}
 
-		cmd := item.Command
-		desc := item.Description
-
 		var line string
 		if i == m.selected {
-			// Selected item
 			line = lipgloss.NewStyle().
 				Background(styles.ColorAccent).
 				Foreground(styles.ColorBg).
 				Bold(true).
 				Padding(0, 1).
-				Render(icon + " " + cmd + "  " + desc)
+				Render(icon + " " + item.Command + "  " + item.Description)
 		} else {
-			// Normal item
-			cmdStyled := styles.KeyStyle.Render(cmd)
-			descStyled := styles.MutedStyle.Render(desc)
-			line = "  " + icon + " " + cmdStyled + "  " + descStyled
+			line = "  " + icon + " " + styles.KeyStyle.Render(item.Command) + "  " + styles.MutedStyle.Render(item.Description)
 		}
-
-		lines = append(lines, line)
+		lines = append(lines, slashRenderLine{text: line, item: i})
 	}
 
-	// Add scroll indicator if needed
 	if len(m.filtered) > maxItems {
-		indicator := styles.MutedStyle.Render(fmt.Sprintf("  ... %d more", len(m.filtered)-maxItems))
-		lines = append(lines, indicator)
+		lines = append(lines, slashRenderLine{
+			text: styles.MutedStyle.Render(fmt.Sprintf("  ... %d more", len(m.filtered)-maxItems)),
+			item: -1,
+		})
+	}
+	return lines
+}
+
+// HitCommand maps a Y coordinate inside the open menu, including its border, to a command.
+func (m SlashMenu) HitCommand(localY int) (string, bool) {
+	lines := m.renderLines()
+	contentY := localY - 1
+	if contentY < 0 || contentY >= len(lines) {
+		return "", false
+	}
+	idx := lines[contentY].item
+	if idx < 0 || idx >= len(m.filtered) {
+		return "", false
+	}
+	return m.filtered[idx].Command, true
+}
+
+func (m SlashMenu) View() string {
+	lines := m.renderLines()
+	if len(lines) == 0 {
+		return ""
 	}
 
-	content := strings.Join(lines, "\n")
+	rendered := make([]string, len(lines))
+	for i, line := range lines {
+		rendered[i] = line.text
+	}
 
-	// Menu container
 	menuStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(styles.ColorBorder).
 		Padding(0, 1).
 		Width(50)
 
-	return menuStyle.Render(content)
+	return menuStyle.Render(strings.Join(rendered, "\n"))
 }
 
 // Open opens the menu with initial filter

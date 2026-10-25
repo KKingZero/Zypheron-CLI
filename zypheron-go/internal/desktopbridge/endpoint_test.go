@@ -73,6 +73,23 @@ func TestLoadEndpoint_OK(t *testing.T) {
 	}
 }
 
+func TestLoadEndpoint_KeepsLocalSecret(t *testing.T) {
+	const secret = "desktop-local-secret"
+	writeEndpointFixture(t, EndpointFile{
+		URL:             "http://127.0.0.1:39595",
+		Port:            39595,
+		ProtocolVersion: "v1",
+		LocalSecret:     secret,
+	})
+	ep, err := LoadEndpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.LocalSecret != secret {
+		t.Fatal("local secret was dropped while reading desktop.json")
+	}
+}
+
 // Security regression tests for C1 — defend against a local attacker who
 // drops a malicious desktop.json and tries to redirect bearer tokens.
 

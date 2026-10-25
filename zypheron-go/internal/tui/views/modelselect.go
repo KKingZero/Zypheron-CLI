@@ -14,13 +14,26 @@ import (
 )
 
 const (
-	ClaudeModelLabel   = "Claude"
+	ClaudeModelLabel   = "Claude API"
+	GrokModelLabel     = "Grok"
 	GeminiModelLabel   = "Gemini"
-	ChatGPTModelLabel  = "ChatGPT"
+	ChatGPTModelLabel  = "OpenAI API"
 	KimiModelLabel     = "Kimi"
 	LocalAIModelLabel  = "local ai"
 	DefaultOllamaModel = "llama3.2"
 )
+
+// pickerModels is the Tab provider list, in the same order as the ARK selector.
+func pickerModels() []string {
+	return []string{
+		ClaudeModelLabel,
+		GrokModelLabel,
+		GeminiModelLabel,
+		ChatGPTModelLabel,
+		KimiModelLabel,
+		LocalAIModelLabel,
+	}
+}
 
 type ModelSelector struct {
 	availableModels []string
@@ -31,16 +44,10 @@ type ModelSelector struct {
 
 func NewModelSelector(width int) ModelSelector {
 	return ModelSelector{
-		availableModels: []string{
-			ClaudeModelLabel,
-			GeminiModelLabel,
-			ChatGPTModelLabel,
-			KimiModelLabel,
-			LocalAIModelLabel,
-		},
-		selectedIdx: 0,
-		isOpen:      false,
-		width:       width,
+		availableModels: pickerModels(),
+		selectedIdx:     0,
+		isOpen:          false,
+		width:           width,
 	}
 }
 
@@ -60,52 +67,93 @@ func (m ModelSelector) Update(msg tea.Msg) (ModelSelector, tea.Cmd) {
 		}
 
 		switch msg.String() {
-		case "down", "j":
-			if m.selectedIdx < len(m.availableModels)-1 {
-				m.selectedIdx++
-			}
-		case "up", "k":
-			if m.selectedIdx > 0 {
-				m.selectedIdx--
-			}
-		case "enter":
-			m.isOpen = false // Selection confirmed
-		case "esc":
-			m.isOpen = false
+		case "tab", "down", "j":
+			m.Move(1)
+		case "shift+tab", "up", "k":
+			m.Move(-1)
 		}
 	}
 
 	return m, nil
 }
 
-func (m ModelSelector) View() string {
+func (m ModelSelector) ModelCount() int {
+	return len(m.availableModels)
+}
+
+// Move shifts the highlighted provider and wraps at the ends of the list.
+func (m *ModelSelector) Move(delta int) {
+	n := len(m.availableModels)
+	if n == 0 || delta == 0 {
+		return
+	}
+	m.selectedIdx = (m.selectedIdx + delta%n + n) % n
+}
+
+// RowAt maps a Y coordinate inside the open picker, including its border, to a model index.
+// Line 0 is the top rule. Model rows start on the next line.
+func (m ModelSelector) RowAt(localY int) (int, bool) {
 	if !m.isOpen {
-		// Minimized view (Just Show Selected)
-		// Minimized view (Just Show Selected)
-		// "Model: [ Claude 4.5 Sonnet ▼ ]"
-		return styles.MutedStyle.Render(fmt.Sprintf("Model: [%s ▼] (Tab to change)", m.availableModels[m.selectedIdx]))
+		return 0, false
 	}
+	idx := localY - 1
+	if idx < 0 || idx >= len(m.availableModels) {
+		return 0, false
+	}
+	return idx, true
+}
 
-	// Expanded Dropdown View
-	var list strings.Builder
+// pickerLabel is the short name drawn in the box. The stored label stays "local ai".
+func pickerLabel(model string) string {
+	if strings.EqualFold(model, LocalAIModelLabel) {
+		return "local"
+	}
+	return model
+}
 
+func (m ModelSelector) View() string {
+	if len(m.availableModels) == 0 {
+		return styles.MutedStyle.Render("Model: [none]")
+	}
+	if !m.isOpen {
+		return styles.MutedStyle.Render(fmt.Sprintf("Model: [%s ▼]  click or Tab", m.availableModels[m.selectedIdx]))
+	}
+	return m.renderPicker()
+}
+
+// renderPicker draws the ARK provider box: a title rule, one row per provider, and an arrow on the highlight.
+func (m ModelSelector) renderPicker() string {
+	const inner = 22
+	title := " PROVIDER "
+	topFill := inner - 1 - len([]rune(title))
+	if topFill < 1 {
+		topFill = 1
+	}
+	top := "┌─" + title + strings.Repeat("─", topFill) + "┐"
+	bot := "└" + strings.Repeat("─", inner) + "┘"
+
+	var b strings.Builder
+	b.WriteString(styles.MutedStyle.Render(top))
 	for i, md := range m.availableModels {
-		cursor := " "
+		label := pickerLabel(md)
+		prefix := "  "
 		style := styles.MutedStyle
-
 		if i == m.selectedIdx {
-			cursor = "➜"
-			style = styles.PromptStyle // Accent color
+			prefix = "→ "
+			style = styles.PromptStyle
 		}
-
-		list.WriteString(fmt.Sprintf("%s %s\n", cursor, style.Render(md)))
+		pad := inner - len([]rune(prefix+label))
+		if pad < 0 {
+			pad = 0
+		}
+		b.WriteByte('\n')
+		b.WriteString(styles.MutedStyle.Render("│"))
+		b.WriteString(style.Render(prefix + label + strings.Repeat(" ", pad)))
+		b.WriteString(styles.MutedStyle.Render("│"))
 	}
-
-	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(styles.ColorAccent).
-		Padding(0, 1).
-		Render(list.String())
+	b.WriteByte('\n')
+	b.WriteString(styles.MutedStyle.Render(bot))
+	return b.String()
 }
 
 func (m ModelSelector) Height() int {
@@ -150,48 +198,46 @@ func (m ModelSelector) SelectedProvider() string {
 	return ModelToProvider(model)
 }
 
-// ModelToProvider maps display model names to AI engine provider names
+// ModelToProvider maps display model names to AI engine provider names.
 func ModelToProvider(model string) string {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return ""
 	}
 
-	if strings.EqualFold(model, ClaudeModelLabel) {
+	switch strings.ToLower(model) {
+	case strings.ToLower(ClaudeModelLabel), "claude":
 		return "claude"
-	}
-	if strings.EqualFold(model, GeminiModelLabel) {
+	case strings.ToLower(GrokModelLabel):
+		return "grok"
+	case strings.ToLower(GeminiModelLabel):
 		return "gemini"
-	}
-	if strings.EqualFold(model, ChatGPTModelLabel) {
+	case strings.ToLower(ChatGPTModelLabel), "chatgpt", "openai":
 		return "openai"
-	}
-	if strings.EqualFold(model, KimiModelLabel) {
+	case strings.ToLower(KimiModelLabel):
 		return "kimi"
-	}
-	if strings.HasPrefix(model, "ollama-") {
+	case strings.ToLower(LocalAIModelLabel), "local":
 		return "ollama"
 	}
-	if strings.EqualFold(model, LocalAIModelLabel) {
+
+	lower := strings.ToLower(model)
+	switch {
+	case strings.HasPrefix(lower, "ollama-"):
 		return "ollama"
-	}
-	if strings.HasPrefix(model, "claude-") {
+	case strings.HasPrefix(lower, "claude-"):
 		return "claude"
-	}
-	if strings.HasPrefix(model, "gpt-") {
+	case strings.HasPrefix(lower, "gpt-"):
 		return "openai"
-	}
-	if strings.HasPrefix(model, "gemini-") {
+	case strings.HasPrefix(lower, "gemini-"):
 		return "gemini"
-	}
-	if strings.HasPrefix(model, "kimi-") {
+	case strings.HasPrefix(lower, "kimi-"):
 		return "kimi"
-	}
-	if strings.HasPrefix(model, "deepseek-") {
+	case strings.HasPrefix(lower, "grok-"):
+		return "grok"
+	case strings.HasPrefix(lower, "deepseek-"):
 		return "deepseek"
 	}
 
-	// Fallback: use model name as provider (for custom models)
 	return model
 }
 
@@ -205,20 +251,19 @@ func ModelToCredentialProvider(model string) string {
 		return ""
 	}
 
+	lower := strings.ToLower(model)
 	switch {
-	case strings.EqualFold(model, LocalAIModelLabel):
+	case lower == strings.ToLower(LocalAIModelLabel) || lower == "local" || strings.HasPrefix(lower, "ollama-"):
 		return ""
-	case strings.HasPrefix(model, "ollama-"):
-		return ""
-	case strings.EqualFold(model, ClaudeModelLabel), strings.HasPrefix(model, "claude-"):
+	case lower == strings.ToLower(ClaudeModelLabel) || lower == "claude" || strings.HasPrefix(lower, "claude-"):
 		return "anthropic"
-	case strings.EqualFold(model, ChatGPTModelLabel), strings.HasPrefix(model, "gpt-"):
+	case lower == strings.ToLower(ChatGPTModelLabel) || lower == "chatgpt" || lower == "openai" || strings.HasPrefix(lower, "gpt-"):
 		return "openai"
-	case strings.EqualFold(model, GeminiModelLabel), strings.HasPrefix(model, "gemini-"):
+	case lower == strings.ToLower(GeminiModelLabel) || strings.HasPrefix(lower, "gemini-"):
 		return "google"
-	case strings.EqualFold(model, KimiModelLabel), strings.HasPrefix(model, "kimi-"):
+	case lower == strings.ToLower(KimiModelLabel) || strings.HasPrefix(lower, "kimi-"):
 		return "kimi"
-	case strings.HasPrefix(model, "grok-"):
+	case lower == strings.ToLower(GrokModelLabel) || strings.HasPrefix(lower, "grok-"):
 		return "grok"
 	default:
 		return ""
@@ -273,6 +318,56 @@ func FindModelIndex(models []string, target string) int {
 	return -1
 }
 
+// ModelIndex is the picker row for a canonical label. Unknown labels return 0.
+func ModelIndex(label string) int {
+	if idx := FindModelIndex(pickerModels(), label); idx >= 0 {
+		return idx
+	}
+	return 0
+}
+
+// IndexForSavedModel maps a stored model name and provider onto a picker row.
+// The second result is false when the saved value is not one of the picker providers.
+func IndexForSavedModel(modelName, provider string) (int, bool) {
+	modelName = strings.TrimSpace(modelName)
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if idx := FindModelIndex(pickerModels(), modelName); idx >= 0 {
+		return idx, true
+	}
+
+	legacy := map[string]string{
+		"claude":     ClaudeModelLabel,
+		"chatgpt":    ChatGPTModelLabel,
+		"openai":     ChatGPTModelLabel,
+		"openai api": ChatGPTModelLabel,
+		"grok":       GrokModelLabel,
+		"gemini":     GeminiModelLabel,
+		"kimi":       KimiModelLabel,
+		"local":      LocalAIModelLabel,
+		"local ai":   LocalAIModelLabel,
+	}
+	if label, ok := legacy[strings.ToLower(modelName)]; ok {
+		return ModelIndex(label), true
+	}
+
+	lower := strings.ToLower(modelName)
+	switch {
+	case strings.HasPrefix(lower, "ollama-") || provider == "ollama":
+		return ModelIndex(LocalAIModelLabel), true
+	case strings.HasPrefix(lower, "claude-") || provider == "claude" || provider == "anthropic":
+		return ModelIndex(ClaudeModelLabel), true
+	case strings.HasPrefix(lower, "grok-") || provider == "grok" || provider == "xai":
+		return ModelIndex(GrokModelLabel), true
+	case strings.HasPrefix(lower, "gemini-") || provider == "gemini" || provider == "google":
+		return ModelIndex(GeminiModelLabel), true
+	case strings.HasPrefix(lower, "gpt-") || provider == "openai":
+		return ModelIndex(ChatGPTModelLabel), true
+	case strings.HasPrefix(lower, "kimi-") || provider == "kimi":
+		return ModelIndex(KimiModelLabel), true
+	}
+	return 0, false
+}
+
 // ModelToEngineModel maps display model names to engine model overrides.
 // For cloud providers we keep empty to use server defaults. For Ollama we pass the exact model.
 func ModelToEngineModel(model string) string {
@@ -280,10 +375,11 @@ func ModelToEngineModel(model string) string {
 	if model == "" {
 		return ""
 	}
-	if strings.HasPrefix(model, "ollama-") {
-		return strings.TrimPrefix(model, "ollama-")
+	lower := strings.ToLower(model)
+	if strings.HasPrefix(lower, "ollama-") {
+		return model[len("ollama-"):]
 	}
-	if strings.EqualFold(model, LocalAIModelLabel) {
+	if lower == strings.ToLower(LocalAIModelLabel) || lower == "local" {
 		return ResolvePreferredOllamaModel()
 	}
 	return ""

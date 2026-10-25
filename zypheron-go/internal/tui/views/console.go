@@ -56,10 +56,22 @@ func (m ConsoleModel) Update(msg tea.Msg) (ConsoleModel, tea.Cmd) {
 }
 
 func (m ConsoleModel) View() string {
+	body := m.viewport.View()
 	if len(m.lines) == 0 {
-		return m.renderWelcome()
+		body = m.renderWelcome()
 	}
-	return m.viewport.View()
+	return clipToHeight(body, m.height)
+}
+
+func clipToHeight(body string, height int) string {
+	if height <= 0 {
+		return ""
+	}
+	lines := strings.Split(body, "\n")
+	if len(lines) <= height {
+		return body
+	}
+	return strings.Join(lines[:height], "\n")
 }
 
 // renderWelcome shows AI-first quick start content when console is empty
@@ -220,4 +232,9 @@ func (m ConsoleModel) IsEmpty() bool {
 
 func (m ConsoleModel) Height() int {
 	return m.height
+}
+
+// YOffset is the console scroll position. Tests use it to confirm wheel scrolling.
+func (m ConsoleModel) YOffset() int {
+	return m.viewport.YOffset
 }

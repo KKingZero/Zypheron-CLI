@@ -20,6 +20,7 @@ func newDashboardTestModel() Model {
 	model.summary = views.NewSummary(100)
 	model.input = views.NewInput(100)
 	model.modelSelector = views.NewModelSelector(100)
+	model.skipIDEControls = true
 	model.applyInteractionMode()
 	return model
 }

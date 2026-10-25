@@ -39,6 +39,46 @@ func TestBuildPairURL(t *testing.T) {
 	}
 }
 
+func TestRegisterPairRequestSendsLocalSecret(t *testing.T) {
+	const secret = "loopback-secret-value"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/auth/pair/request" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		if got := r.Header.Get("X-Zypheron-Local-Secret"); got != secret {
+			t.Fatalf("local secret header = %q", got)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	err := RegisterPairRequest(context.Background(), &EndpointFile{URL: srv.URL, LocalSecret: secret}, "abc", "host", "0.1.0", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegisterPairRequestMissingSecretDoesNotDial(t *testing.T) {
+	const secret = "loopback-secret-value"
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	err := RegisterPairRequest(context.Background(), &EndpointFile{URL: srv.URL}, "abc", "host", "0.1.0", "linux/amd64")
+	if err == nil {
+		t.Fatal("missing secret was accepted")
+	}
+	if called {
+		t.Fatal("pair request was sent without a local secret")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatal("error included a secret value")
+	}
+}
+
 func TestRequestPair_OK(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/auth/pair" {

@@ -86,11 +86,6 @@ func (m interactionMode) Hint() string {
 	}
 }
 
-const (
-	dashboardHeaderHeight = 1
-	minConsoleHeight      = 5
-)
-
 type Model struct {
 	state  sessionState
 	keys   KeyMap
@@ -103,6 +98,8 @@ type Model struct {
 	summary       views.SummaryModel
 	input         views.InputModel
 	modelSelector views.ModelSelector
+	settings      views.SettingsPanel
+	showSettings  bool
 	slashMenu     views.SlashMenu
 
 	// Scan Progress (multi-scan support for concurrent execution)
@@ -173,6 +170,15 @@ type Model struct {
 	runtimeEventSeen map[string]bool
 	runtimeTaskState map[string]string
 
+	// persistModel and persistSettings override disk writes. Tests set them.
+	persistModel    func(string) error
+	persistSettings func(*config.Config) error
+	// skipIDEControls keeps tests on the local panel. openIDEControls replaces the desktop call.
+	skipIDEControls bool
+	openIDEControls func() error
+	ideFocusPending bool
+	ideFocusSeq     int
+
 	width    int
 	height   int
 	quitting bool
@@ -185,26 +191,8 @@ func NewModel() Model {
 	ms := views.NewModelSelector(100)
 	cfg := config.Get()
 
-	// Smart Default Logic
-	// Indices: 0=Claude, 1=Gemini, 2=ChatGPT, 3=Kimi, 4=local ai
-	if idx := views.FindModelIndex([]string{
-		views.ClaudeModelLabel,
-		views.GeminiModelLabel,
-		views.ChatGPTModelLabel,
-		views.KimiModelLabel,
-		views.LocalAIModelLabel,
-	}, cfg.AIModel); idx >= 0 {
+	if idx, ok := views.IndexForSavedModel(cfg.AIModel, cfg.AIProvider); ok {
 		ms.SetIndex(idx)
-	} else if strings.HasPrefix(cfg.AIModel, "ollama-") || strings.EqualFold(strings.TrimSpace(cfg.AIProvider), "ollama") {
-		ms.SetIndex(4)
-	} else if strings.HasPrefix(cfg.AIModel, "claude-") || strings.EqualFold(strings.TrimSpace(cfg.AIProvider), "claude") || strings.EqualFold(strings.TrimSpace(cfg.AIProvider), "anthropic") {
-		ms.SetIndex(0)
-	} else if strings.HasPrefix(cfg.AIModel, "gemini-") || strings.EqualFold(strings.TrimSpace(cfg.AIProvider), "gemini") || strings.EqualFold(strings.TrimSpace(cfg.AIProvider), "google") {
-		ms.SetIndex(1)
-	} else if strings.HasPrefix(cfg.AIModel, "gpt-") || strings.EqualFold(strings.TrimSpace(cfg.AIProvider), "openai") {
-		ms.SetIndex(2)
-	} else if strings.HasPrefix(cfg.AIModel, "kimi-") || strings.EqualFold(strings.TrimSpace(cfg.AIProvider), "kimi") {
-		ms.SetIndex(3)
 	} else {
 		configuredProviders := make(map[string]bool)
 		for _, provider := range config.ListProviders() {
@@ -213,15 +201,17 @@ func NewModel() Model {
 
 		switch {
 		case configuredProviders["anthropic"]:
-			ms.SetIndex(0)
+			ms.SetIndex(views.ModelIndex(views.ClaudeModelLabel))
+		case configuredProviders["grok"], configuredProviders["xai"]:
+			ms.SetIndex(views.ModelIndex(views.GrokModelLabel))
 		case configuredProviders["google"]:
-			ms.SetIndex(1)
+			ms.SetIndex(views.ModelIndex(views.GeminiModelLabel))
 		case configuredProviders["openai"]:
-			ms.SetIndex(2)
+			ms.SetIndex(views.ModelIndex(views.ChatGPTModelLabel))
 		case configuredProviders["kimi"]:
-			ms.SetIndex(3)
+			ms.SetIndex(views.ModelIndex(views.KimiModelLabel))
 		default:
-			ms.SetIndex(4)
+			ms.SetIndex(views.ModelIndex(views.LocalAIModelLabel))
 		}
 	}
 
@@ -358,7 +348,119 @@ func (m *Model) cycleInteractionMode() {
 	m.applyInteractionMode()
 }
 
+func (m *Model) setInteractionMode(next interactionMode) {
+	if next == modeAuto {
+		ok, status := desktopAutoAvailable()
+		m.autoModeReady = ok
+		m.autoModeStatus = status
+		if !ok {
+			_ = m.summary.SetStatus("Desktop", "Auto mode needs desktop app", "AUTO", false)
+			return
+		}
+	}
+	m.mode = next
+	m.applyInteractionMode()
+}
+
+type modeTabView struct {
+	mode interactionMode
+	view string
+}
+
+func (m Model) modeTabViews() []modeTabView {
+	tabs := []interactionMode{modeNormal, modePlan, modeAuto}
+	out := make([]modeTabView, 0, len(tabs))
+	for _, tab := range tabs {
+		label := tab.Label()
+		var rendered string
+		if tab == m.mode {
+			rendered = lipgloss.NewStyle().
+				Foreground(styles.ColorBg).
+				Background(styles.ColorAccent).
+				Bold(true).
+				Padding(0, 1).
+				Render(label)
+		} else {
+			style := styles.MutedStyle
+			if tab == modeAuto && !m.autoModeReady {
+				style = styles.SubtleStyle
+			}
+			rendered = style.Padding(0, 1).Render(label)
+		}
+		out = append(out, modeTabView{mode: tab, view: rendered})
+	}
+	return out
+}
+
+func (m Model) modeAt(localX int) (interactionMode, bool) {
+	if localX < 0 {
+		return 0, false
+	}
+	x := 0
+	for _, tab := range m.modeTabViews() {
+		width := lipgloss.Width(tab.view)
+		if localX < x+width {
+			return tab.mode, true
+		}
+		x += width
+	}
+	return 0, false
+}
+
+func (m Model) modeTabOrigin(target interactionMode) (int, int, bool) {
+	layout := m.dashboardParts().layout()
+	// Box border plus horizontal padding. Each tab also has one cell of left padding before its label.
+	x := 3
+	for _, tab := range m.modeTabViews() {
+		if tab.mode == target {
+			return x, layout.inputY() + 1, true
+		}
+		x += lipgloss.Width(tab.view)
+	}
+	return 0, 0, false
+}
+
+const desktopStatusTTL = 2 * time.Second
+
+type desktopStatusResult struct {
+	ok  bool
+	msg string
+	at  time.Time
+}
+
+var (
+	desktopStatusMu    sync.Mutex
+	desktopStatusCache desktopStatusResult
+	desktopStatusFresh bool
+	queryDesktopStatus = queryDesktopStatusLive
+)
+
 func desktopAutoAvailable() (bool, string) {
+	now := time.Now()
+	desktopStatusMu.Lock()
+	if desktopStatusFresh && now.Sub(desktopStatusCache.at) < desktopStatusTTL {
+		ok, msg := desktopStatusCache.ok, desktopStatusCache.msg
+		desktopStatusMu.Unlock()
+		return ok, msg
+	}
+	desktopStatusMu.Unlock()
+
+	ok, msg := queryDesktopStatus()
+
+	desktopStatusMu.Lock()
+	desktopStatusCache = desktopStatusResult{ok: ok, msg: msg, at: time.Now()}
+	desktopStatusFresh = true
+	desktopStatusMu.Unlock()
+	return ok, msg
+}
+
+func resetDesktopStatusCache() {
+	desktopStatusMu.Lock()
+	desktopStatusFresh = false
+	desktopStatusMu.Unlock()
+}
+
+func queryDesktopStatusLive() (bool, string) {
 	ep, err := desktopbridge.LoadEndpoint()
 	if err != nil {
 		return false, "Start and pair Zypheron Desktop to enable Auto."
@@ -382,6 +484,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
+	if mouse, ok := msg.(tea.MouseMsg); ok {
+		return m.handleMouse(mouse)
+	}
+
+	if focused, ok := msg.(ideFocusedMsg); ok {
+		return m.finishIDEFocus(focused)
+	}
+
 	// Global Key handling
 	if k, ok := msg.(tea.KeyMsg); ok {
 		if key.Matches(k, m.keys.Quit) {
@@ -389,8 +499,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, beginQuitSequence()
 		}
 
-		if key.Matches(k, m.keys.Settings) && m.state == stateDashboard {
-			return m, m.handleCommand("/settings")
+		if k.Type == tea.KeyEsc && m.ideFocusPending {
+			m.ideFocusSeq++
+			m.ideFocusPending = false
+		}
+
+		if key.Matches(k, m.keys.Settings) && m.state == stateDashboard && !m.blockingPrompt() {
+			if m.showSettings {
+				m.showSettings = false
+				return m, nil
+			}
+			cmd := m.handleCommand("/settings")
+			return m, cmd
+		}
+
+		if m.showSettings && m.state == stateDashboard {
+			return m.handleSettingsKey(k)
+		}
+
+		if k.Type == tea.KeyShiftTab && m.modelSelector.IsOpen() && m.state == stateDashboard && !m.showHelp && !m.showSettings && !m.blockingPrompt() {
+			m.modelSelector.Move(-1)
+			return m, nil
 		}
 
 		if k.Type == tea.KeyShiftTab && m.state == stateDashboard && !m.showHelp && !m.slashMenu.IsOpen() && !m.modelSelector.IsOpen() {
@@ -503,10 +632,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// Model Selector Toggle (Tab key)
-		if k.Type == tea.KeyTab && !m.showHelp {
-			m.modelSelector.Toggle()
-			return m, nil // Consume key
+		// Tab opens the IDE model controls when the desktop is connected.
+		// Otherwise it opens the local provider list. Tab again moves through that list.
+		if k.Type == tea.KeyTab && !m.showHelp && !m.showSettings && !m.blockingPrompt() {
+			if m.modelSelector.IsOpen() {
+				m.modelSelector.Move(1)
+				return m, nil
+			}
+			if m.state == stateDashboard {
+				return m, m.openModelControls()
+			}
 		}
 
 	}
@@ -524,23 +659,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Selector: Dynamic (but overlay or below?)
 		// Used available space for Console
 
-		availableHeight := m.height - dashboardHeaderHeight - m.summary.Height() - m.bottomAreaHeight()
-
-		inputHeight := m.inputAreaHeight()
 		var inputCmd tea.Cmd
 		m.input, inputCmd = m.input.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 		cmds = append(cmds, inputCmd)
-
-		consoleHeight := availableHeight - inputHeight
-		if consoleHeight < minConsoleHeight {
-			consoleHeight = minConsoleHeight
-		}
-		var consoleCmd tea.Cmd
-		m.console, consoleCmd = m.console.Update(tea.WindowSizeMsg{Width: m.width, Height: consoleHeight})
-		cmds = append(cmds, consoleCmd)
-
-		// Update scan progress size
-		m.scanProgress.SetSize(m.width, consoleHeight)
 	}
 
 	// State Management
@@ -662,7 +783,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case apiKeyStoredMsg:
 		m.showAPIKeyPrompt = false
 		if m.pendingModelIdx >= 0 {
-			m.confirmModelSelection(m.pendingModelIdx)
+			_ = m.confirmModelSelection(m.pendingModelIdx)
 		}
 		m.console.AppendLog(styles.SuccessStyle.Render(
 			fmt.Sprintf("%s API key saved securely. Active model: %s", views.CredentialProviderLabel(msg.Provider), m.modelSelector.SelectedModel()),
@@ -1093,32 +1214,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Priority: If Selector is Open, it traps keys
 		if m.modelSelector.IsOpen() {
 			if k, ok := msg.(tea.KeyMsg); ok {
-				if k.Type == tea.KeyEnter {
-					selectedModel := m.modelSelector.SelectedModel()
-					selectedIdx := m.modelSelector.SelectedIndex()
-					if views.ModelRequiresAPIKey(selectedModel) && !m.hasAPIKeyForModel(selectedModel) {
-						credentialProvider := views.ModelToCredentialProvider(selectedModel)
-						m.apiKeyPrompt = components.NewAPIKeyPrompt(
-							credentialProvider,
-							views.CredentialProviderLabel(credentialProvider),
-							selectedModel,
-							m.width,
-							m.height,
-						)
-						m.showAPIKeyPrompt = true
-						m.pendingModelIdx = selectedIdx
-						m.modelSelector.Close()
-						return m, m.apiKeyPrompt.Init()
+				if k.Type == tea.KeyRunes && len(k.Runes) == 1 {
+					n := int(k.Runes[0] - '1')
+					if n >= 0 && n < m.modelSelector.ModelCount() {
+						cmd := m.chooseModel(n)
+						return m, cmd
 					}
-
-					m.modelSelector.Close()
-					m.confirmModelSelection(selectedIdx)
-					return m, nil
+				}
+				if k.Type == tea.KeyEnter {
+					cmd := m.chooseModel(m.modelSelector.SelectedIndex())
+					return m, cmd
 				}
 				if k.Type == tea.KeyEsc {
 					m.modelSelector.SetIndex(m.confirmedModelIdx)
-					m.modelSelector.Close()
-					return m, nil
+					return m, m.closeModelList()
 				}
 			}
 			m.modelSelector, modSelCmd = m.modelSelector.Update(msg)
@@ -1131,21 +1240,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if k, ok := msg.(tea.KeyMsg); ok {
 				switch k.Type {
 				case tea.KeyEnter:
-					// Select and execute command from menu
-					selected := m.slashMenu.SelectedCommand()
-					m.slashMenu.Close()
-					if selected != "" {
-						// Commands that need arguments: put in input for user to complete
-						selectedItem, _ := views.SlashMenuItemByCommand(selected)
-						if selectedItem.NeedsArgs {
-							m.input.SetValue(selected + " ")
-							return m, nil
-						}
-						// Commands that don't need args: execute immediately
-						m.input.Reset()
-						return m, m.handleCommand(selected)
-					}
-					return m, nil
+					cmd := m.runSlashCommand(m.slashMenu.SelectedCommand())
+					return m, cmd
 				case tea.KeyEsc:
 					m.slashMenu.Close()
 					m.input.Reset()
@@ -1200,16 +1296,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input, inputCmd = m.input.Update(msg)
 		cmds = append(cmds, inputCmd)
 
-		// Reflow layout when input height changes to avoid clipping on small terminals.
 		if m.width > 0 && m.height > 0 {
-			consoleHeight := m.height - dashboardHeaderHeight - m.summary.Height() - m.inputAreaHeight() - m.bottomAreaHeight()
-			if consoleHeight < minConsoleHeight {
-				consoleHeight = minConsoleHeight
-			}
-			var resizeCmd tea.Cmd
-			m.console, resizeCmd = m.console.Update(tea.WindowSizeMsg{Width: m.width, Height: consoleHeight})
-			cmds = append(cmds, resizeCmd)
-			m.scanProgress.SetSize(m.width, consoleHeight)
+			cmds = append(cmds, m.reflowDashboard())
 		}
 
 		// Update scan progress (for spinner animation)
@@ -1647,32 +1735,7 @@ func (m *Model) handleCommand(cmd string) tea.Cmd {
 			}, m.renderAPIStatus()))
 
 		case "/settings":
-			cfg := config.Get()
-			m.console.AppendLog(m.renderPanel("Settings", []string{
-				"",
-				styles.KeyStyle.Render("  AI Settings:"),
-				fmt.Sprintf("    %-14s %s", styles.MutedStyle.Render("Provider:"), cfg.AIProvider),
-				fmt.Sprintf("    %-14s %s", styles.MutedStyle.Render("Model:"), cfg.AIModel),
-				fmt.Sprintf("    %-14s %.1f", styles.MutedStyle.Render("Temperature:"), cfg.AITemperature),
-				"",
-				styles.KeyStyle.Render("  Scanning:"),
-				fmt.Sprintf("    %-14s %s", styles.MutedStyle.Render("Default Ports:"), cfg.DefaultPorts),
-				fmt.Sprintf("    %-14s %ds", styles.MutedStyle.Render("Timeout:"), cfg.ScanTimeoutSec),
-				fmt.Sprintf("    %-14s %d", styles.MutedStyle.Render("Max Concurrent:"), cfg.MaxConcurrentScans),
-				"",
-				styles.KeyStyle.Render("  UI:"),
-				fmt.Sprintf("    %-14s %s", styles.MutedStyle.Render("Theme:"), cfg.Theme),
-				fmt.Sprintf("    %-14s %s", styles.MutedStyle.Render("Color Scheme:"), cfg.ColorScheme),
-				fmt.Sprintf("    %-14s %v", styles.MutedStyle.Render("Show Splash:"), cfg.ShowSplash),
-				"",
-				styles.KeyStyle.Render("  Session:"),
-				fmt.Sprintf("    %-14s %v", styles.MutedStyle.Render("Auto-Save:"), cfg.AutoSaveSession),
-				fmt.Sprintf("    %-14s %d days", styles.MutedStyle.Render("History:"), cfg.MaxHistoryDays),
-				"",
-				styles.MutedStyle.Render("  Config: ~/.zypheron/config.json"),
-				styles.MutedStyle.Render("  Press Tab to change AI model"),
-				"",
-			}, nil))
+			return m.openSettings()
 
 		case "/providers":
 			m.console.AppendLog(m.renderPanel("AI Providers", []string{
@@ -1710,11 +1773,13 @@ func (m *Model) handleCommand(cmd string) tea.Cmd {
 		case "/upgrade":
 			m.console.AppendLog(m.renderPanel("Upgrade Account", []string{
 				"",
-				"  " + styles.SuccessStyle.Render("All tiers FREE during beta!"),
-				"",
-				"  " + styles.KeyStyle.Render("https://zypheron.net/upgrade"),
+				"  " + styles.SuccessStyle.Render("Zypheron IDE is free."),
+				"  " + styles.MutedStyle.Render("Model, API key, and account controls are in the IDE."),
 				"",
 			}, nil))
+			if m.ideControlsAvailable() {
+				return m.focusIDE("upgrade")
+			}
 
 		case "/usage":
 			duration := time.Since(time.Unix(m.sessionStart, 0))
@@ -2810,33 +2875,11 @@ func (m Model) View() string {
 		return m.approvalPrompt.View()
 	}
 
-	// Show scan progress when active, otherwise show console
-	// Ctrl+O toggles raw output view
-	mainArea := m.console.View()
-	if m.showRawOutput && (m.scanActive || m.scanProgress.IsActive()) {
-		mainArea = m.scanProgress.RenderRawOutputView()
-	} else if m.scanActive || m.scanProgress.IsActive() {
-		mainArea = m.scanProgress.View()
-	} else if m.console.IsEmpty() && m.showTabContext {
-		mainArea = m.renderTabContextPanel()
+	if m.showSettings {
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.settings.View())
 	}
 
-	// Build input area with optional slash menu
-	inputArea := m.renderModeInput()
-	if m.slashMenu.IsOpen() {
-		inputArea = lipgloss.JoinVertical(lipgloss.Left,
-			m.slashMenu.View(),
-			m.renderModeInput(),
-		)
-	}
-
-	return lipgloss.JoinVertical(lipgloss.Left,
-		m.header.View(),
-		mainArea,
-		m.summary.View(),
-		inputArea,
-		m.renderBottomBar(), // Combined stats + model selector
-	)
+	return m.dashboardParts().view()
 }
 
 func (m Model) renderTabContextPanel() string {
@@ -2934,24 +2977,9 @@ func (m Model) renderModeInput() string {
 		boxContentWidth = 1
 	}
 
-	tabs := []interactionMode{modeNormal, modePlan, modeAuto}
 	var renderedTabs []string
-	for _, tab := range tabs {
-		label := tab.Label()
-		if tab == m.mode {
-			renderedTabs = append(renderedTabs, lipgloss.NewStyle().
-				Foreground(styles.ColorBg).
-				Background(styles.ColorAccent).
-				Bold(true).
-				Padding(0, 1).
-				Render(label))
-			continue
-		}
-		style := styles.MutedStyle
-		if tab == modeAuto && !m.autoModeReady {
-			style = styles.SubtleStyle
-		}
-		renderedTabs = append(renderedTabs, style.Padding(0, 1).Render(label))
+	for _, tab := range m.modeTabViews() {
+		renderedTabs = append(renderedTabs, tab.view)
 	}
 
 	contentWidth := boxContentWidth - 2
@@ -3084,7 +3112,7 @@ func (m *Model) hasAPIKeyForModel(modelName string) bool {
 	return false
 }
 
-func (m *Model) confirmModelSelection(idx int) {
+func (m *Model) confirmModelSelection(idx int) error {
 	m.modelSelector.SetIndex(idx)
 	m.confirmedModelIdx = idx
 	m.pendingModelIdx = -1
@@ -3092,9 +3120,15 @@ func (m *Model) confirmModelSelection(idx int) {
 	modelName := m.modelSelector.SelectedModel()
 	m.summary.SetModelName(modelName)
 
-	if err := persistSelectedModel(modelName); err != nil {
-		m.console.AppendLog(styles.WarningStyle.Render(fmt.Sprintf("Saved model in-session, but failed to persist settings: %v", err)))
+	save := persistSelectedModel
+	if m.persistModel != nil {
+		save = m.persistModel
 	}
+	if err := save(modelName); err != nil {
+		m.console.AppendLog(styles.WarningStyle.Render(fmt.Sprintf("Saved model in-session, but failed to persist settings: %v", err)))
+		return err
+	}
+	return nil
 }
 
 func (m *Model) storeAPIKeyAndActivateModel(provider, apiKey string) tea.Cmd {
@@ -3164,12 +3198,22 @@ func persistSelectedModel(modelName string) error {
 
 // renderBottomBar combines session stats with model selector
 func (m Model) renderBottomBar() string {
-	// If model selector is open, just show that
 	if m.modelSelector.IsOpen() {
 		return m.modelSelector.View()
 	}
+	left, right, gap := m.bottomBarPieces()
+	if m.width <= 0 {
+		return styles.MutedStyle.Render(left + "    " + right)
+	}
+	return styles.MutedStyle.Render(left) + strings.Repeat(" ", gap) + styles.MutedStyle.Render(right)
+}
 
-	// Calculate session duration
+func (m Model) modelChipX() int {
+	left, _, gap := m.bottomBarPieces()
+	return lipgloss.Width(styles.MutedStyle.Render(left)) + gap
+}
+
+func (m Model) bottomBarPieces() (left, right string, gap int) {
 	sessionDuration := time.Since(time.Unix(m.sessionStart, 0))
 	hours := int(sessionDuration.Hours())
 	minutes := int(sessionDuration.Minutes()) % 60
@@ -3186,20 +3230,17 @@ func (m Model) renderBottomBar() string {
 		modeHint = "Mode: Auto - Desktop connected"
 	}
 
-	// Session stats on the left
-	left := fmt.Sprintf("Session: %s  Scans: %d  Findings: %d  %s", sessionStr, m.summary.ScanCount, m.summary.FindingCount, modeHint)
-	right := fmt.Sprintf("Model: [%s ▼] (Tab to change)", m.modelSelector.SelectedModel())
-
-	// Width-aware rendering to avoid wrapping on narrow terminals.
+	left = fmt.Sprintf("Session: %s  Scans: %d  Findings: %d  %s", sessionStr, m.summary.ScanCount, m.summary.FindingCount, modeHint)
+	right = fmt.Sprintf("Model: [%s ▼]  click or Tab", m.modelSelector.SelectedModel())
+	gap = 4
 	if m.width <= 0 {
-		return styles.MutedStyle.Render(left + "    " + right)
+		return left, right, gap
 	}
 
 	max := m.width
 	left = truncateText(left, max)
 	right = truncateText(right, max)
 
-	// Keep at least a small gap between left and right sections.
 	const minGap = 2
 	needed := len(left) + minGap + len(right)
 	if needed > max {
@@ -3214,16 +3255,52 @@ func (m Model) renderBottomBar() string {
 		left = truncateText(left, max-minGap-len(right))
 	}
 
-	gap := max - len(left) - len(right)
+	gap = max - len(left) - len(right)
 	if gap < minGap {
 		gap = minGap
 	}
-
-	return styles.MutedStyle.Render(left) + strings.Repeat(" ", gap) + styles.MutedStyle.Render(right)
+	return left, right, gap
 }
 
 func (m Model) bottomAreaHeight() int {
 	return m.modelSelector.Height()
+}
+
+func (m *Model) openLocalModelList() tea.Cmd {
+	m.modelSelector.Open()
+	return m.reflowDashboard()
+}
+
+func (m *Model) closeModelList() tea.Cmd {
+	m.modelSelector.Close()
+	return m.reflowDashboard()
+}
+
+// reflowDashboard sizes the console so the header, summary, input, menu, and
+// model list together stay inside the terminal. The console is the piece that
+// gives up rows.
+func (m *Model) reflowDashboard() tea.Cmd {
+	if m.width <= 0 || m.height <= 0 {
+		return nil
+	}
+	m.header.Width = m.width
+	menuH := 0
+	if m.slashMenu.IsOpen() {
+		menuH = lipgloss.Height(m.slashMenu.View())
+	}
+	consoleH := m.height -
+		lipgloss.Height(m.header.View()) -
+		lipgloss.Height(m.summary.View()) -
+		lipgloss.Height(m.renderModeInput()) -
+		lipgloss.Height(m.renderBottomBar()) -
+		menuH
+	if consoleH < 1 {
+		consoleH = 1
+	}
+	var cmd tea.Cmd
+	m.console, cmd = m.console.Update(tea.WindowSizeMsg{Width: m.width, Height: consoleH})
+	m.scanProgress.SetSize(m.width, consoleH)
+	return cmd
 }
 
 func truncateText(s string, max int) string {
@@ -3293,7 +3370,9 @@ func (m Model) renderHelp() string {
 		fmt.Sprintf("  %s                  %s", styles.KeyStyle.Render("[A]"), styles.MutedStyle.Render("AI tab")),
 		fmt.Sprintf("  %s                  %s", styles.KeyStyle.Render("[T]"), styles.MutedStyle.Render("Tools tab")),
 		fmt.Sprintf("  %s                  %s", styles.KeyStyle.Render("[H]"), styles.MutedStyle.Render("History tab")),
-		fmt.Sprintf("  %s                %s", styles.KeyStyle.Render("[Tab]"), styles.MutedStyle.Render("Change AI model")),
+		fmt.Sprintf("  %s                %s", styles.KeyStyle.Render("[Tab]"), styles.MutedStyle.Render("Open model controls")),
+		fmt.Sprintf("  %s              %s", styles.KeyStyle.Render("[click]"), styles.MutedStyle.Render("Tabs, modes, model list, menus, settings")),
+		fmt.Sprintf("  %s              %s", styles.KeyStyle.Render("[wheel]"), styles.MutedStyle.Render("Scroll the session log")),
 		fmt.Sprintf("  %s          %s", styles.KeyStyle.Render("[Shift+Tab]"), styles.MutedStyle.Render("Cycle Normal / Plan / Auto modes")),
 		fmt.Sprintf("  %s                %s", styles.KeyStyle.Render("[Esc]"), styles.MutedStyle.Render("Close this help / Cancel")),
 		fmt.Sprintf("  %s             %s", styles.KeyStyle.Render("[Ctrl+C]"), styles.MutedStyle.Render("Quit Zypheron")),

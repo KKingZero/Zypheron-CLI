@@ -30,6 +30,27 @@ func TestSlashMenuMetadataIncludesDiscoverableSubcommands(t *testing.T) {
 	}
 }
 
+func TestSlashMenuHitFindsScanOnItsRenderedLine(t *testing.T) {
+	menu := NewSlashMenu(80)
+	menu.Open("/")
+
+	lines := strings.Split(menu.View(), "\n")
+	found := -1
+	for i, line := range lines {
+		if strings.Contains(line, "/scan") && strings.Contains(line, "Start a security scan") {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		t.Fatalf("menu did not render /scan:\n%s", menu.View())
+	}
+	command, ok := menu.HitCommand(found)
+	if !ok || command != "/scan" {
+		t.Fatalf("HitCommand(%d) = %q, %v", found, command, ok)
+	}
+}
+
 func TestSlashCommandUsageIsSlashPrefixed(t *testing.T) {
 	for _, item := range SlashMenuItems {
 		if item.Usage == "" {

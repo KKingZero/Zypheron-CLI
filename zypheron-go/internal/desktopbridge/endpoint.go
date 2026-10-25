@@ -29,6 +29,9 @@ type EndpointFile struct {
 	ProductVersion  string `json:"product_version"`
 	ProtocolVersion string `json:"protocol_version"`
 	StartedAt       int64  `json:"started_at"`
+	// LocalSecret is the desktop's loopback pairing secret. It is sent only
+	// on POST /v1/auth/pair/request and must not be logged.
+	LocalSecret string `json:"local_secret,omitempty"`
 }
 
 var (
