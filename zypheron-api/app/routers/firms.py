@@ -12,6 +12,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.config import get_settings
@@ -263,58 +264,98 @@ async def accept_invite(
     user: SupabaseUser = Depends(verify_supabase_jwt),
     sb: SupabaseService = Depends(get_supabase_service),
 ) -> AcceptResponse:
-    rows = await sb.select(
-        "firm_invites",
-        columns="id,firm_id,role,email,max_uses,used_count,expires_at,revoked_at",
-        filters={"token_hash": f"eq.{_hash_token(token)}"},
-        limit=1,
-    )
-    if not rows:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid invite")
-    inv = rows[0]
-
-    if inv.get("revoked_at"):
-        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invite revoked")
-    if inv["used_count"] >= inv["max_uses"]:
-        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invite already used")
-    if datetime.fromisoformat(inv["expires_at"]) < _now():
-        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invite expired")
-    if inv.get("email") and (user.email or "").lower() != inv["email"].lower():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This invite is bound to a different email",
+    # PostgREST has no multi-statement transaction here. Claim the seat with a
+    # conditional update (id + observed used_count + not revoked) before the
+    # membership insert. PostgreSQL applies that UPDATE to at most one caller.
+    for _attempt in range(3):
+        rows = await sb.select(
+            "firm_invites",
+            columns="id,firm_id,role,email,max_uses,used_count,expires_at,revoked_at",
+            filters={"token_hash": f"eq.{_hash_token(token)}"},
+            limit=1,
         )
+        if not rows:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid invite")
+        inv = rows[0]
 
-    firm_id = inv["firm_id"]
-    # The firm being joined must itself be entitled ($499 platform). Seats
-    # inherit the firm's entitlement; joining a non-paying firm is pointless
-    # and is blocked here.
-    if not await firm_has_dashboard_access(firm_id, sb):
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="This firm does not have an active platform plan.",
+        if inv.get("revoked_at"):
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invite revoked")
+        if datetime.fromisoformat(inv["expires_at"]) < _now():
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invite expired")
+        if inv.get("email") and (user.email or "").lower() != inv["email"].lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This invite is bound to a different email",
+            )
+
+        firm_id = inv["firm_id"]
+        # The firm being joined must itself be entitled ($499 platform). Seats
+        # inherit the firm's entitlement; joining a non-paying firm is pointless
+        # and is blocked here.
+        if not await firm_has_dashboard_access(firm_id, sb):
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail="This firm does not have an active platform plan.",
+            )
+        # Already a member: return without claiming another use, even when the
+        # counter is exhausted. A re-click must not 410 the person who joined.
+        existing = await sb.select(
+            "firm_members", columns="role",
+            filters={"firm_id": f"eq.{firm_id}", "user_id": f"eq.{user.id}"}, limit=1,
         )
-    # Idempotent join (unique firm_id,user_id). Only count a use when a NEW
-    # membership is created, so re-clicking the link doesn't burn a use.
-    existing = await sb.select(
-        "firm_members", columns="role",
-        filters={"firm_id": f"eq.{firm_id}", "user_id": f"eq.{user.id}"}, limit=1,
-    )
-    if existing:
-        return AcceptResponse(firm_id=firm_id, role=existing[0]["role"])
+        if existing:
+            return AcceptResponse(firm_id=firm_id, role=existing[0]["role"])
+        if inv["used_count"] >= inv["max_uses"]:
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invite already used")
 
-    await sb.insert(
-        "firm_members",
-        {"firm_id": firm_id, "user_id": user.id, "role": inv["role"]},
-        returning=False,
-    )
-    await sb.update(
-        "firm_invites",
-        {"used_count": inv["used_count"] + 1},
-        filters={"id": f"eq.{inv['id']}"},
-        returning=False,
-    )
-    return AcceptResponse(firm_id=firm_id, role=inv["role"])
+        observed = inv["used_count"]
+        claimed = observed + 1
+        updated = await sb.update(
+            "firm_invites",
+            {"used_count": claimed},
+            filters={
+                "id": f"eq.{inv['id']}",
+                "used_count": f"eq.{observed}",
+                "revoked_at": "is.null",
+            },
+        )
+        if not updated:
+            continue
+
+        try:
+            await sb.insert(
+                "firm_members",
+                {"firm_id": firm_id, "user_id": user.id, "role": inv["role"]},
+                returning=False,
+            )
+        except httpx.HTTPStatusError as exc:
+            # Unique (firm_id, user_id): the same user won a concurrent insert.
+            # Keep the seat; a second accept must not free it for someone else.
+            if exc.response.status_code == 409:
+                again = await sb.select(
+                    "firm_members", columns="role",
+                    filters={"firm_id": f"eq.{firm_id}", "user_id": f"eq.{user.id}"},
+                    limit=1,
+                )
+                if again:
+                    return AcceptResponse(firm_id=firm_id, role=again[0]["role"])
+            await sb.update(
+                "firm_invites",
+                {"used_count": observed},
+                filters={
+                    "id": f"eq.{inv['id']}",
+                    "used_count": f"eq.{claimed}",
+                    "revoked_at": "is.null",
+                },
+                returning=False,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Could not join the firm",
+            ) from None
+        return AcceptResponse(firm_id=firm_id, role=inv["role"])
+
+    raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invite already used")
 
 
 # ---- Engagements --------------------------------------------------------

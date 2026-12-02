@@ -9,6 +9,17 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
+class RegisterAck(BaseModel):
+    """Identical response for new and existing emails.
+
+    The body does not say whether the address was already registered, and it
+    does not include a session token. The client logs in next.
+    """
+
+    status: Literal["accepted"] = "accepted"
+    message: str = "If this address is available, the account is ready. Continue to login."
+
+
 class RegisterRequest(BaseModel):
     """User registration request with email/password.
 
@@ -113,6 +124,7 @@ class CLITokenCreateResponse(BaseModel):
     token: str
     token_type: str = "bearer"
     name: str
+    expires_in: int
     user: UserResponse
 
 
@@ -132,6 +144,7 @@ class CLITokenVerifyResponse(BaseModel):
     tokens_used: int | None = None
     tokens_limit: int | None = None
     tokens_remaining: int | None = None
+    expires_in: int | None = None
 
 
 class GitHubOAuthCallback(BaseModel):

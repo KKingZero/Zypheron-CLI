@@ -8,7 +8,7 @@ For general setup, see [README.md](README.md), [docs/INSTALL.md](docs/INSTALL.md
 
 Required:
 
-- Go `1.24+`
+- Go `1.26+`
 - Python `3.11+` for `zypheron-ai`
 - Python `3.10+` for `zypheron-api`
 - `make`

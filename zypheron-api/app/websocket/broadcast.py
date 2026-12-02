@@ -6,14 +6,28 @@ tasks to send real-time updates to connected WebSocket clients.
 
 from typing import Any
 
+import structlog
+
 from app.websocket.events import ScanEvent, ScanEventType, create_event
 from app.websocket.manager import scan_manager
+
+logger = structlog.get_logger()
+
+
+async def _emit(scan_id: str, event: ScanEvent, user_id: int | None) -> None:
+    """Deliver to the owning subscriber. Drop the event when the owner is unknown."""
+    if user_id is None:
+        logger.warning("Dropping scan broadcast; owner user_id is missing")
+        return
+    await scan_manager.broadcast_scan_event(scan_id, event, owner_user_id=user_id)
 
 
 async def broadcast_scan_started(
     scan_id: str,
     target: str,
     scan_type: str,
+    *,
+    user_id: int | None = None,
     **kwargs: Any,
 ) -> None:
     """Broadcast that a scan has started.
@@ -32,7 +46,7 @@ async def broadcast_scan_started(
     }
 
     event = create_event(ScanEventType.SCAN_STARTED, data)
-    await scan_manager.broadcast_scan_event(scan_id, event)
+    await _emit(scan_id, event, user_id)
 
 
 async def broadcast_scan_progress(
@@ -40,6 +54,8 @@ async def broadcast_scan_progress(
     percent: int,
     message: str,
     phase: str | None = None,
+    *,
+    user_id: int | None = None,
     **kwargs: Any,
 ) -> None:
     """Broadcast scan progress update.
@@ -63,13 +79,15 @@ async def broadcast_scan_progress(
     data.update(kwargs)
 
     event = create_event(ScanEventType.SCAN_PROGRESS, data)
-    await scan_manager.broadcast_scan_event(scan_id, event)
+    await _emit(scan_id, event, user_id)
 
 
 async def broadcast_finding(
     scan_id: str,
     vulnerability: dict[str, Any],
     severity: str,
+    *,
+    user_id: int | None = None,
     **kwargs: Any,
 ) -> None:
     """Broadcast a security finding.
@@ -88,7 +106,7 @@ async def broadcast_finding(
     }
 
     event = create_event(ScanEventType.FINDING, data)
-    await scan_manager.broadcast_scan_event(scan_id, event)
+    await _emit(scan_id, event, user_id)
 
 
 async def broadcast_scan_completed(
@@ -96,6 +114,8 @@ async def broadcast_scan_completed(
     duration_seconds: float,
     findings_count: int,
     summary: dict[str, Any],
+    *,
+    user_id: int | None = None,
     **kwargs: Any,
 ) -> None:
     """Broadcast scan completion.
@@ -116,13 +136,15 @@ async def broadcast_scan_completed(
     }
 
     event = create_event(ScanEventType.SCAN_COMPLETED, data)
-    await scan_manager.broadcast_scan_event(scan_id, event)
+    await _emit(scan_id, event, user_id)
 
 
 async def broadcast_scan_error(
     scan_id: str,
     error_message: str,
     error_type: str | None = None,
+    *,
+    user_id: int | None = None,
     **kwargs: Any,
 ) -> None:
     """Broadcast a scan error.
@@ -144,13 +166,15 @@ async def broadcast_scan_error(
     data.update(kwargs)
 
     event = create_event(ScanEventType.SCAN_ERROR, data)
-    await scan_manager.broadcast_scan_event(scan_id, event)
+    await _emit(scan_id, event, user_id)
 
 
 async def broadcast_custom_event(
     scan_id: str,
     event_type: ScanEventType,
     data: dict[str, Any],
+    *,
+    user_id: int | None = None,
 ) -> None:
     """Broadcast a custom event.
 
@@ -162,4 +186,4 @@ async def broadcast_custom_event(
         data: Event data payload
     """
     event = create_event(event_type, data)
-    await scan_manager.broadcast_scan_event(scan_id, event)
+    await _emit(scan_id, event, user_id)

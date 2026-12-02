@@ -6,16 +6,16 @@ Get Zypheron running in under 5 minutes.
 
 ## Prerequisites
 
-You need **Go 1.24+** installed.
+You need **Go 1.26+** installed.
 
 ```bash
 # Check if Go is installed
 go version
 
 # If not installed or version is too old:
-# Download from https://go.dev/dl/ (recommended for 1.24+)
-wget https://go.dev/dl/go1.24.0.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.24.0.linux-amd64.tar.gz
+# Download from https://go.dev/dl/ (recommended for 1.26+)
+wget https://go.dev/dl/go1.26.0.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.0.linux-amd64.tar.gz
 echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc && source ~/.bashrc
 
 # macOS
@@ -115,9 +115,9 @@ cd ../zypheron-go
 
 | Problem | Solution |
 |---------|----------|
-| `go: command not found` | Install Go 1.24+ from https://go.dev/dl/ |
+| `go: command not found` | Install Go 1.26+ from https://go.dev/dl/ |
 | `go.mod file not found` | Make sure you're in `zypheron-go/` directory |
-| `module requires Go 1.24` | Upgrade Go from https://go.dev/dl/ |
+| `module requires Go 1.26` | Upgrade Go from https://go.dev/dl/ |
 | `permission denied` | Use `sudo cp` for system install |
 
 ---

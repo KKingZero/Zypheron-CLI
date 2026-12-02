@@ -50,8 +50,12 @@ class CLIToken(Base):
         """Return true when the token is not revoked or expired."""
         if self.revoked_at is not None:
             return False
-        if self.expires_at is not None and datetime.now(timezone.utc) >= self.expires_at:
-            return False
+        if self.expires_at is not None:
+            expires = self.expires_at
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) >= expires:
+                return False
         return True
 
     def mark_used(self) -> None:

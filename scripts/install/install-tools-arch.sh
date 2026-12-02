@@ -10,7 +10,7 @@
 #   ZYPHERON_INSTALL_LOG=<path>         Log file (default /var/log/zypheron-install.log)
 #   ZYPHERON_MIN_FREE_MB=<mb>           Disk preflight (default 3072)
 #   ZYPHERON_BUILD_GO=1                 Opt-in: build zypheron-go
-#   ZYPHERON_GO_DL_VERSION=<ver>        Go tarball version (default 1.24.2)
+#   ZYPHERON_GO_DL_VERSION=<ver>        Go tarball version (default 1.26.0)
 #   ZYPHERON_ENABLE_BLACKARCH=1         Enable BlackArch repo for richer tool set
 #   ZYPHERON_AUR_HELPER=paru|yay        Preferred AUR helper (default: paru, fallback yay)
 #   ZYPHERON_ALLOW_REMOTE_INSTALLERS=1  Allow Rapid7 omnibus for metasploit fallback
@@ -23,7 +23,7 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LOG_FILE="${ZYPHERON_INSTALL_LOG:-/var/log/zypheron-install.log}"
 MIN_FREE_MB="${ZYPHERON_MIN_FREE_MB:-3072}"
 BUILD_GO="${ZYPHERON_BUILD_GO:-0}"
-GO_DL_VERSION="${ZYPHERON_GO_DL_VERSION:-1.24.2}"
+GO_DL_VERSION="${ZYPHERON_GO_DL_VERSION:-1.26.0}"
 ENABLE_BLACKARCH="${ZYPHERON_ENABLE_BLACKARCH:-0}"
 AUR_HELPER="${ZYPHERON_AUR_HELPER:-}"
 ALLOW_REMOTE_INSTALLERS="${ZYPHERON_ALLOW_REMOTE_INSTALLERS:-0}"
@@ -452,7 +452,7 @@ check_go_ver() {
     maj=$(echo "$gv" | cut -d. -f1); min=$(echo "$gv" | cut -d. -f2)
     [[ "$maj" =~ ^[0-9]+$ ]] || maj=0
     [[ "$min" =~ ^[0-9]+$ ]] || min=0
-    [ "$maj" -gt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -ge 24 ]; }
+    [ "$maj" -gt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -ge 26 ]; }
 }
 
 if [ -z "$GO_SRC" ]; then
@@ -471,7 +471,7 @@ else
         check_go_ver && go_ok=1
     fi
     if [ $go_ok -eq 0 ]; then
-        warn "pacman go version <1.24 — fetching tarball ${GO_DL_VERSION}"
+        warn "pacman go version <1.26 — fetching tarball ${GO_DL_VERSION}"
         install_go_tarball "$GO_DL_VERSION" && check_go_ver && go_ok=1
     fi
     if [ $go_ok -eq 1 ]; then
@@ -511,7 +511,7 @@ else
             record go-build fail
         fi
     else
-        warn "Go >=1.24 unavailable — skipping build"
+        warn "Go >=1.26 unavailable — skipping build"
         record go-build skip
     fi
 fi

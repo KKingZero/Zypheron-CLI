@@ -13,10 +13,10 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-zypheron}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zypheron_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-zypheron}
       REDIS_ENABLED: "true"
-      REDIS_URL: redis://:${REDIS_PASSWORD:-zypheron_redis_password}@redis:6379/0
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
     ports:
       - "8000:8000"
     depends_on:
@@ -40,7 +40,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-zypheron}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zypheron_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-zypheron}
       POSTGRES_INITDB_ARGS: "-E UTF8 --locale=C"
     ports:
@@ -62,12 +62,12 @@ services:
     container_name: zypheron-redis
     restart: unless-stopped
     environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-zypheron_redis_password}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
     command: >
       redis-server
       --appendonly yes
       --appendfsync everysec
-      --requirepass ${REDIS_PASSWORD:-zypheron_redis_password}
+      --requirepass ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
       --maxmemory 256mb
       --maxmemory-policy allkeys-lru
       --save 60 1000
@@ -78,7 +78,7 @@ services:
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-zypheron_redis_password} ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -92,8 +92,8 @@ services:
     container_name: zypheron-pgadmin
     restart: unless-stopped
     environment:
-      PGADMIN_DEFAULT_EMAIL: admin@zypheron.local
-      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:?Set PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?Set PGADMIN_DEFAULT_PASSWORD}
       PGADMIN_LISTEN_PORT: 80
     ports:
       - "127.0.0.1:5050:80"

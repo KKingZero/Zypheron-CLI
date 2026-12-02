@@ -14,19 +14,21 @@ Security Features:
 
 import hashlib
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import (
+    access_token_lifetime,
     create_access_token,
+    decode_access_token,
     generate_device_code,
     generate_user_code,
     hash_password,
@@ -41,6 +43,7 @@ from app.services.token_tracking import TokenTrackingService
 from app.schemas.auth import (
     LoginRequest,
     LoginResponse,
+    RegisterAck,
     RegisterRequest,
     CLITokenCreateRequest,
     CLITokenCreateResponse,
@@ -144,6 +147,41 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def new_session(user_id: int, access_token: str) -> Session:
+    """Build a session row that expires with the JWT."""
+    return Session(
+        user_id=user_id,
+        token=hash_token(access_token),
+        expires_at=datetime.now(timezone.utc) + access_token_lifetime(),
+    )
+
+
+def login_response(user: User, access_token: str) -> LoginResponse:
+    """Login body including the session lifetime in seconds."""
+    return LoginResponse(
+        user=UserResponse.model_validate(user),
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=int(access_token_lifetime().total_seconds()),
+    )
+
+
+def cli_token_expires_at() -> datetime:
+    """Expiry for a newly issued opaque CLI token."""
+    days = settings.cli_token_expire_days
+    if days <= 0:
+        days = 30
+    return datetime.now(timezone.utc) + timedelta(days=days)
+
+
+def cli_token_expires_in() -> int:
+    """Lifetime of a new CLI token, in seconds."""
+    days = settings.cli_token_expire_days
+    if days <= 0:
+        days = 30
+    return days * 24 * 60 * 60
+
+
 def generate_cli_token() -> str:
     """Generate a cryptographically random opaque CLI token."""
     return f"zyp_cli_live_{secrets.token_urlsafe(36)}"
@@ -166,7 +204,12 @@ async def create_cli_token_for_user(
         stmt = select(CLIToken).where(CLIToken.token_hash == token_hash)
         result = await db.execute(stmt)
         if result.scalar_one_or_none() is None:
-            db.add(CLIToken(user_id=user.id, token_hash=token_hash, name=name))
+            db.add(CLIToken(
+                user_id=user.id,
+                token_hash=token_hash,
+                name=name,
+                expires_at=cli_token_expires_at(),
+            ))
             return raw_token
 
     raise HTTPException(
@@ -221,10 +264,9 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token = auth_header.replace("Bearer ", "")
+    token = auth_header.removeprefix("Bearer ").strip()
 
     # Hash the token for database lookup (tokens are stored as SHA-256 hashes)
-    # SECURITY: This change invalidates all existing sessions due to hash format change
     token_hash = hash_token(token)
 
     # Validate token exists in sessions table and is active
@@ -235,7 +277,17 @@ async def get_current_user(
     result = await db.execute(stmt)
     session = result.scalar_one_or_none()
 
-    if not session or not session.is_valid():
+    if session and session.is_valid():
+        # The session row alone is not enough: a stolen JWT must also still be
+        # inside its exp claim. Opaque CLI tokens are not JWTs and fall through.
+        payload = decode_access_token(token)
+        if payload is None or str(payload.get("sub")) != str(session.user_id):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    else:
         cli_user = await get_user_for_cli_token(token, db)
         if cli_user:
             return cli_user
@@ -266,42 +318,34 @@ async def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-@router.post("/register", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=RegisterAck, status_code=status.HTTP_200_OK)
 async def register(
     request: RegisterRequest,
     db: AsyncSession = Depends(get_db),
-) -> LoginResponse:
+) -> RegisterAck:
     """Register a new user with email and password.
 
-    Creates user account, default free-tier license, and returns JWT token.
-
-    AUTH-H2: Returns generic error message to prevent email enumeration.
+    Creates the account when the email is new. The response is the same when
+    the email already exists, and no session token is returned either way.
+    The caller logs in with POST /auth/login.
 
     Args:
         request: Registration request with email and password
         db: Database session
 
     Returns:
-        LoginResponse with user info and access token
-
-    Raises:
-        HTTPException: If registration fails (generic message)
+        The same acknowledgement for new and existing emails
     """
-    # Check if user already exists
+    # Hash on every call so an existing email is not a faster response.
+    hashed_pw = hash_password(request.password)
+
     stmt = select(User).where(User.email == request.email)
     result = await db.execute(stmt)
     existing_user = result.scalar_one_or_none()
 
-    # AUTH-H2: Generic error message to prevent email enumeration
-    # Don't reveal whether the email exists in our system
     if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Registration failed. Please check your input and try again.",
-        )
+        return RegisterAck()
 
-    # Create new user
-    hashed_pw = hash_password(request.password)
     new_user = User(
         email=request.email,
         password_hash=hashed_pw,
@@ -328,28 +372,9 @@ async def register(
         byok_enabled=False,
     )
 
-    # Update last login
-    new_user.update_last_login()
-
-    # Create JWT token
-    token_data = {"sub": str(new_user.id), "email": new_user.email}
-    access_token = create_access_token(token_data)
-
-    # Create session record with hashed token for security
-    new_session = Session(
-        user_id=new_user.id,
-        token=hash_token(access_token),
-    )
-    db.add(new_session)
-
     await db.commit()
-    await db.refresh(new_user)
 
-    return LoginResponse(
-        user=UserResponse.model_validate(new_user),
-        access_token=access_token,
-        token_type="bearer",
-    )
+    return RegisterAck()
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -391,45 +416,21 @@ async def login(
             detail="Invalid credentials",
         )
 
-    # AUTH-H3: Check if account is locked
-    if user.is_locked():
-        remaining = user.get_lockout_remaining_seconds()
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Account temporarily locked. Try again in {remaining // 60 + 1} minutes.",
-            headers={"Retry-After": str(remaining)},
-        )
-
-    # Verify user is active
-    if not user.is_active:
+    # Locked, inactive, and wrong-password responses are the same 401.
+    # Retry-After and 429 would tell a caller that the account exists.
+    password_ok = bool(user.password_hash) and verify_password(
+        request.password, user.password_hash
+    )
+    if user.is_locked() or not user.is_active or not password_ok:
+        if user.is_active and not user.is_locked():
+            user.record_failed_login(
+                max_attempts=MAX_FAILED_ATTEMPTS,
+                lockout_minutes=LOCKOUT_DURATION_MINUTES,
+            )
+            await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
-        )
-
-    # Verify password
-    if not user.password_hash or not verify_password(request.password, user.password_hash):
-        # AUTH-H3: Record failed login attempt
-        is_now_locked = user.record_failed_login(
-            max_attempts=MAX_FAILED_ATTEMPTS,
-            lockout_minutes=LOCKOUT_DURATION_MINUTES,
-        )
-        await db.commit()
-
-        if is_now_locked:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Too many failed attempts. Account locked for {LOCKOUT_DURATION_MINUTES} minutes.",
-                headers={"Retry-After": str(LOCKOUT_DURATION_MINUTES * 60)},
-            )
-
-        # SECURITY (H-01): return a generic error. Leaking the remaining attempt
-        # count gives an attacker a precise lockout oracle for credential
-        # stuffing (rotate IPs just before lockout). The count is still tracked
-        # server-side for lockout enforcement above.
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials.",
         )
 
     # AUTH-H3: Reset failed login counter on successful login
@@ -451,34 +452,46 @@ async def login(
             byok_enabled=False,
         )
 
-    # Create JWT token
     token_data = {"sub": str(user.id), "email": user.email}
     access_token = create_access_token(token_data)
-
-    # Create session record with hashed token for security
-    new_session = Session(
-        user_id=user.id,
-        token=hash_token(access_token),
-    )
-    db.add(new_session)
+    db.add(new_session(user.id, access_token))
 
     await db.commit()
 
-    return LoginResponse(
-        user=UserResponse.model_validate(user),
-        access_token=access_token,
-        token_type="bearer",
-    )
+    return login_response(user, access_token)
+
+
+def verified_github_email(github_emails: list) -> str | None:
+    """Return a verified GitHub email, preferring the primary address.
+
+    The public profile email is not used. GitHub only marks an address
+    verified after the mailbox owner confirms it.
+    """
+    primary = None
+    fallback = None
+    for email_obj in github_emails:
+        if not isinstance(email_obj, dict) or not email_obj.get("verified"):
+            continue
+        address = email_obj.get("email")
+        if not address:
+            continue
+        if email_obj.get("primary"):
+            primary = address
+        elif fallback is None:
+            fallback = address
+    return primary or fallback
 
 
 @router.get("/github")
-async def github_oauth_redirect(
-    response: Response,
-) -> RedirectResponse:
+async def github_oauth_redirect() -> RedirectResponse:
     """Redirect to GitHub OAuth authorization page.
 
     Initiates the GitHub OAuth flow by redirecting to GitHub's authorize endpoint.
     Generates a CSRF state token and stores it in a secure cookie.
+
+    The cookie is set on the RedirectResponse itself. A cookie set on the
+    injected Response parameter is dropped when the handler returns a
+    different response object.
 
     Returns:
         Redirect response to GitHub OAuth page
@@ -496,20 +509,6 @@ async def github_oauth_redirect(
     # Generate CSRF protection state token
     state = secrets.token_urlsafe(32)
 
-    # Store state in secure cookie for validation in callback
-    # Cookie expires in 10 minutes (enough time for OAuth flow)
-    # Security: Always use secure flag (requires HTTPS even in dev), strict SameSite for CSRF protection
-    # Using __Host- prefix for additional security (prevents subdomain hijacking)
-    response.set_cookie(
-        key="__Host-oauth_state",
-        value=state,
-        max_age=600,  # 10 minutes
-        httponly=True,
-        secure=True,  # ALWAYS secure, even in dev - use HTTPS locally
-        samesite="strict",  # Strict for CSRF protection on state tokens
-        path="/",  # Required for __Host- prefix
-    )
-
     # Build GitHub authorization URL
     redirect_uri = f"{settings.base_url}/auth/github/callback"
     github_auth_url = (
@@ -520,7 +519,23 @@ async def github_oauth_redirect(
         f"&state={state}"
     )
 
-    return RedirectResponse(url=github_auth_url)
+    # Store state on the response that is actually returned.
+    # Cookie expires in 10 minutes (enough time for OAuth flow).
+    # __Host- requires Secure, Path=/, and no Domain.
+    redirect = RedirectResponse(
+        url=github_auth_url,
+        status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+    )
+    redirect.set_cookie(
+        key="__Host-oauth_state",
+        value=state,
+        max_age=600,  # 10 minutes
+        httponly=True,
+        secure=True,  # ALWAYS secure, even in dev - use HTTPS locally
+        samesite="strict",  # Strict for CSRF protection on state tokens
+        path="/",  # Required for __Host- prefix
+    )
+    return redirect
 
 
 @router.get("/github/callback", response_model=LoginResponse)
@@ -682,23 +697,9 @@ async def github_oauth_callback(
     github_username = github_user.get("login")
     github_avatar_url = github_user.get("avatar_url")
 
-    # Find primary verified email
-    primary_email = None
-    for email_obj in github_emails:
-        if email_obj.get("primary") and email_obj.get("verified"):
-            primary_email = email_obj.get("email")
-            break
-
-    # If no primary verified email, try to find any verified email
-    if not primary_email:
-        for email_obj in github_emails:
-            if email_obj.get("verified"):
-                primary_email = email_obj.get("email")
-                break
-
-    # If still no email, use the public email from profile (might be None)
-    if not primary_email:
-        primary_email = github_user.get("email")
+    # Only a verified address from /user/emails may link or create an account.
+    # github_user["email"] is the public profile field and is not checked here.
+    primary_email = verified_github_email(github_emails)
 
     if not primary_email:
         raise HTTPException(
@@ -758,22 +759,12 @@ async def github_oauth_callback(
     # Step 5: Create JWT token and session (same as email login flow)
     token_data = {"sub": str(user.id), "email": user.email}
     access_token = create_access_token(token_data)
-
-    # Create session record with hashed token for security
-    new_session = Session(
-        user_id=user.id,
-        token=hash_token(access_token),
-    )
-    db.add(new_session)
+    db.add(new_session(user.id, access_token))
 
     await db.commit()
     await db.refresh(user)
 
-    return LoginResponse(
-        user=UserResponse.model_validate(user),
-        access_token=access_token,
-        token_type="bearer",
-    )
+    return login_response(user, access_token)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
@@ -845,6 +836,7 @@ async def create_cli_token(
     return CLITokenCreateResponse(
         token=token,
         name=request.name,
+        expires_in=cli_token_expires_in(),
         user=UserResponse.model_validate(current_user),
     )
 
@@ -861,6 +853,16 @@ async def verify_cli_token(
 
     token_service = TokenTrackingService(db)
     quota_info = await token_service.get_quota_info(user.id)
+    stored = await db.execute(
+        select(CLIToken).where(CLIToken.token_hash == hash_token(request.token))
+    )
+    cli_token = stored.scalar_one_or_none()
+    expires_in = None
+    if cli_token and cli_token.expires_at is not None:
+        expires = cli_token.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        expires_in = max(0, int((expires - datetime.now(timezone.utc)).total_seconds()))
 
     return CLITokenVerifyResponse(
         valid=True,
@@ -870,6 +872,7 @@ async def verify_cli_token(
         tokens_used=quota_info.get("tokens_used"),
         tokens_limit=quota_info.get("token_limit"),
         tokens_remaining=quota_info.get("tokens_remaining"),
+        expires_in=expires_in,
     )
 
 
@@ -1148,8 +1151,33 @@ async def poll_device_token(
     if device_code_record.status == "pending":
         return DeviceTokenResponse(status="pending")
 
+    if device_code_record.status == "consumed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Device code has already been used.",
+        )
+
     if device_code_record.status == "authorized" and device_code_record.user_id:
-        # Get user information
+        # Claim the code before minting. A second poll loses the conditional
+        # update and cannot receive another token. RETURNING avoids SQLite's
+        # unreliable rowcount.
+        now = datetime.now(timezone.utc)
+        claim = (
+            update(DeviceCode)
+            .where(
+                DeviceCode.id == device_code_record.id,
+                DeviceCode.status == "authorized",
+            )
+            .values(status="consumed", updated_at=now)
+            .returning(DeviceCode.id)
+        )
+        claimed_id = (await db.execute(claim)).scalar_one_or_none()
+        if claimed_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Device code has already been used.",
+            )
+
         stmt = select(User).where(User.id == device_code_record.user_id)
         result = await db.execute(stmt)
         user = result.scalar_one_or_none()
@@ -1160,10 +1188,8 @@ async def poll_device_token(
                 detail="User account not found or inactive.",
             )
 
-        # Update user's last login
         user.update_last_login()
 
-        # Ensure user has a quota record (handles legacy users created before quota system)
         token_service = TokenTrackingService(db)
         quota_info = await token_service.get_quota_info(user.id)
         if quota_info["tier"] == "unknown":
@@ -1173,25 +1199,18 @@ async def poll_device_token(
                 byok_enabled=False,
             )
 
-        # Create an opaque CLI token instead of handing a browser/session JWT to
-        # the open-source CLI.
         access_token = await create_cli_token_for_user(user, db)
-
-        # Mark device code as used by deleting it (or you could keep it for audit)
-        # For now, we'll keep it for audit trail but could delete it
-        # await db.delete(device_code_record)
-
         await db.commit()
 
         return DeviceTokenResponse(
             status="authorized",
             access_token=access_token,
-            refresh_token=None,  # Reserved for future use
-            user_id=str(user.id),  # Convert to string for Go CLI compatibility
+            refresh_token=None,
+            user_id=str(user.id),
             email=user.email,
             tier=user.tier,
             token_type="bearer",
-            expires_in=None,  # No expiry (until logout)
+            expires_in=cli_token_expires_in(),
         )
 
     # Fallback for unexpected status

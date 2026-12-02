@@ -44,6 +44,9 @@ func shouldAutoStartAI(cmd *cobra.Command) bool {
 	if commandWantsJSONOutput(cmd) {
 		return false
 	}
+	if isDesktopBridgeCommand(cmd) {
+		return false
+	}
 
 	// Skip auto-start for explicit AI engine lifecycle commands
 	if cmd.Name() == "start" || cmd.Name() == "stop" || cmd.Name() == "status" {
@@ -101,11 +104,23 @@ func commandWantsJSONOutput(cmd *cobra.Command) bool {
 	if cmd == nil {
 		return false
 	}
+	if flag := cmd.Flag("json"); flag != nil && strings.EqualFold(flag.Value.String(), "true") {
+		return true
+	}
 	flag := cmd.Flag("format")
-	if flag == nil {
+	return flag != nil && strings.EqualFold(strings.TrimSpace(flag.Value.String()), "json")
+}
+
+func isDesktopBridgeCommand(cmd *cobra.Command) bool {
+	for cmd.Parent() != nil && cmd.Parent().Parent() != nil {
+		cmd = cmd.Parent()
+	}
+	switch cmd.Name() {
+	case "login", "logout", "status", "scope", "scans", "findings", "approvals", "sessions", "projects", "reports", "workspace":
+		return true
+	default:
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(flag.Value.String()), "json")
 }
 
 func stdoutIsTTY() bool {

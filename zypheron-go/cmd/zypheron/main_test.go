@@ -43,6 +43,26 @@ func TestJSONScanModeSuppressesStartupSideEffects(t *testing.T) {
 	}
 }
 
+func TestDesktopBridgeCommandSuppressesAIAndJSONBanner(t *testing.T) {
+	root := &cobra.Command{Use: "zypheron"}
+	scans := &cobra.Command{Use: "scans"}
+	start := &cobra.Command{Use: "start"}
+	jsonOut := false
+	start.Flags().BoolVar(&jsonOut, "json", false, "")
+	root.AddCommand(scans)
+	scans.AddCommand(start)
+
+	if shouldAutoStartAI(start) {
+		t.Fatal("Desktop bridge commands must not start the AI sidecar")
+	}
+	if err := start.Flags().Set("json", "true"); err != nil {
+		t.Fatalf("set json: %v", err)
+	}
+	if shouldShowStartupBanner(root, start) {
+		t.Fatal("--json must suppress the startup banner")
+	}
+}
+
 func TestCompletionCommandSuppressesStartupSideEffects(t *testing.T) {
 	cmd := &cobra.Command{Use: "completion"}
 	if shouldAutoStartAI(cmd) {

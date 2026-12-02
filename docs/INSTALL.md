@@ -125,7 +125,7 @@ All three share the same env-flag surface:
 | `ZYPHERON_MSF_COMMIT` | embedded | Rapid7 metasploit-omnibus commit SHA used by the omnibus fallback |
 | `ZYPHERON_MSF_SHA256` | embedded | Expected SHA256 of `msfupdate.erb` at that commit |
 | `ZYPHERON_BUILD_GO` | `0` | Also build the `zypheron-go` Go CLI if sources are present |
-| `ZYPHERON_GO_DL_VERSION` | `1.24.2` | Go tarball version fetched from go.dev when the distro package is too old |
+| `ZYPHERON_GO_DL_VERSION` | `1.26.0` | Go tarball version fetched from go.dev when the distro package is too old |
 
 Arch-only flags:
 
@@ -201,7 +201,7 @@ GOOS=windows GOARCH=amd64 go build -o zypheron-windows-amd64.exe ./cmd/zypheron
 
 Minimum requirements:
 
-- Go `1.24+` for source builds
+- Go `1.26+` for source builds
 - Python `3.9+`
 - Linux, macOS, or WSL
 

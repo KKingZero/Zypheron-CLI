@@ -60,43 +60,36 @@ class TestMetricsEndpointAuth:
         assert "/metrics" not in schema.get("paths", {})
 
     def test_metrics_ip_check_logic(self):
-        """Test the IP classification logic directly."""
-        private_ips = ["127.0.0.1", "::1", "10.0.0.5", "172.16.0.1",
-                       "172.31.255.255", "192.168.1.100"]
-        public_ips = ["8.8.8.8", "203.0.113.5", "1.2.3.4", "172.32.0.1"]
+        """Unauthenticated scrapes are loopback-only. A token allows any peer."""
+        from app.main import client_may_scrape_metrics
 
-        for ip in private_ips:
-            is_private = ip in ("127.0.0.1", "::1") or ip.startswith(
-                ("10.", "172.16.", "172.17.", "172.18.", "172.19.", "172.20.",
-                 "172.21.", "172.22.", "172.23.", "172.24.", "172.25.", "172.26.",
-                 "172.27.", "172.28.", "172.29.", "172.30.", "172.31.", "192.168.")
-            )
-            assert is_private, f"{ip} should be classified as private"
+        for ip in ("127.0.0.1", "::1"):
+            assert client_may_scrape_metrics(ip, token_valid=False), ip
 
-        for ip in public_ips:
-            is_private = ip in ("127.0.0.1", "::1") or ip.startswith(
-                ("10.", "172.16.", "172.17.", "172.18.", "172.19.", "172.20.",
-                 "172.21.", "172.22.", "172.23.", "172.24.", "172.25.", "172.26.",
-                 "172.27.", "172.28.", "172.29.", "172.30.", "172.31.", "192.168.")
-            )
-            assert not is_private, f"{ip} should be classified as public"
+        for ip in (
+            "10.0.0.5",
+            "172.16.0.1",
+            "172.17.0.1",
+            "172.31.255.255",
+            "192.168.1.100",
+            "8.8.8.8",
+            "203.0.113.5",
+            "",
+        ):
+            assert not client_may_scrape_metrics(ip, token_valid=False), ip
+
+        assert client_may_scrape_metrics("172.17.0.1", token_valid=True)
+        assert client_may_scrape_metrics("8.8.8.8", token_valid=True)
 
     def test_metrics_bearer_token_validation(self):
-        """Test bearer token extraction and comparison."""
+        """Bearer comparison is constant-time and rejects a missing secret."""
+        from app.main import metrics_token_matches
+
         secret = "my-metrics-secret-123"
-
-        # Valid token
-        auth_header = f"Bearer {secret}"
-        assert auth_header.startswith("Bearer ")
-        assert auth_header[7:] == secret
-
-        # Wrong token
-        wrong_header = "Bearer wrong-token"
-        assert wrong_header[7:] != secret
-
-        # Missing Bearer prefix
-        no_prefix = secret
-        assert not no_prefix.startswith("Bearer ")
+        assert metrics_token_matches(secret, secret)
+        assert not metrics_token_matches("wrong-token", secret)
+        assert not metrics_token_matches(secret, None)
+        assert not metrics_token_matches("", secret)
 
         # Empty header
         empty = ""

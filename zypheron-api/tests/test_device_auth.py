@@ -256,6 +256,7 @@ class TestDeviceTokenPolling:
         assert data["user_id"] == str(test_user.id)
         assert data["email"] == test_user.email
         assert data["tier"] == test_user.tier
+        assert data["expires_in"]
 
         # Device flow issues an opaque CLI token, stored only as a hash
         from app.models.cli_token import CLIToken
@@ -265,6 +266,24 @@ class TestDeviceTokenPolling:
         cli_token = (await test_db.execute(stmt)).scalar_one_or_none()
         assert cli_token is not None
         assert cli_token.token_hash == hash_token(data["access_token"])
+        assert cli_token.expires_at is not None
+
+        me = await client.get(
+            "/auth/me",
+            headers={"Authorization": f"Bearer {data['access_token']}"},
+        )
+        assert me.status_code == 200
+
+        replay = await client.post(
+            "/auth/device/token",
+            json={"device_code": test_device_code.device_code, "device_info": {"os": "Linux"}},
+        )
+        assert replay.status_code == 400
+        assert "already been used" in replay.json()["detail"].lower()
+        tokens = (await test_db.execute(
+            select(CLIToken).where(CLIToken.user_id == test_user.id)
+        )).scalars().all()
+        assert len(tokens) == 1
 
     async def test_poll_device_token_expired(
         self,

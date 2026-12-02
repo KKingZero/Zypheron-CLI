@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 Severity = Literal["critical", "high", "medium", "low", "info"]
 FindingStatus = Literal["open", "confirmed", "false_positive", "fixed", "accepted"]
@@ -18,19 +18,19 @@ FindingStatus = Literal["open", "confirmed", "false_positive", "fixed", "accepte
 class EvidencePayload(BaseModel):
     """Desktop VulnerabilityEvidence — small text kept inline, files referenced."""
 
-    proof_of_concept: str | None = None
-    screenshots: list[str] = Field(default_factory=list)  # storage paths or local refs
-    logs: list[str] = Field(default_factory=list)
-    payloads: list[str] = Field(default_factory=list)
+    proof_of_concept: str | None = Field(None, max_length=50_000)
+    screenshots: list[str] = Field(default_factory=list, max_length=20)
+    logs: list[str] = Field(default_factory=list, max_length=20)
+    payloads: list[str] = Field(default_factory=list, max_length=20)
 
 
 class EngagementSync(BaseModel):
     """Parent project/engagement, upserted lazily on first finding."""
 
-    desktop_project_id: str
-    name: str
-    client_name: str | None = None
-    target: str | None = None
+    desktop_project_id: str = Field(..., max_length=128)
+    name: str = Field(..., max_length=200)
+    client_name: str | None = Field(None, max_length=200)
+    target: str | None = Field(None, max_length=500)
     status: Literal["active", "paused", "completed", "archived"] = "active"
 
 
@@ -44,23 +44,23 @@ class FindingSync(BaseModel):
       caller's auto-provisioned personal firm (per-project engagement).
     """
 
-    desktop_vuln_id: str
-    engagement_id: str | None = None       # explicit shared dashboard engagement
+    desktop_vuln_id: str = Field(..., max_length=128)
+    engagement_id: str | None = Field(None, max_length=64)
     engagement: EngagementSync | None = None
-    scan_id: str | None = None
-    title: str
-    description: str | None = None
+    scan_id: str | None = Field(None, max_length=128)
+    title: str = Field(..., max_length=300)
+    description: str | None = Field(None, max_length=100_000)
     severity: Severity = "info"
-    category: str | None = None
-    cwe_id: str | None = None
+    category: str | None = Field(None, max_length=100)
+    cwe_id: str | None = Field(None, max_length=32)
     cvss_score: float | None = None
-    url: str | None = None
-    parameter: str | None = None
-    method: str | None = None
-    request: str | None = None
-    response: str | None = None
-    recommendation: str | None = None
-    references: list[str] = Field(default_factory=list)
+    url: str | None = Field(None, max_length=2000)
+    parameter: str | None = Field(None, max_length=200)
+    method: str | None = Field(None, max_length=16)
+    request: str | None = Field(None, max_length=100_000)
+    response: str | None = Field(None, max_length=100_000)
+    recommendation: str | None = Field(None, max_length=20_000)
+    references: list[str] = Field(default_factory=list, max_length=50)
     status: FindingStatus = "open"
     evidence: EvidencePayload | None = None
     # epoch millis from desktop; converted to ISO before storage
@@ -74,12 +74,39 @@ class SyncResult(BaseModel):
     action: Literal["created", "updated", "skipped_stale"]
 
 
+_EVIDENCE_MIME = {
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "text/plain",
+    "application/json",
+    "application/octet-stream",
+    "application/vnd.tcpdump.pcap",
+}
+
+# Signed upload URLs cannot see the PUT body. Callers must declare the size,
+# and anything over this cap is refused before a URL is issued.
+MAX_EVIDENCE_BYTES = 10_485_760
+
+
 class EvidenceSignRequest(BaseModel):
-    finding_desktop_vuln_id: str
+    finding_desktop_vuln_id: str = Field(..., max_length=128)
     kind: Literal["poc", "screenshot", "log", "payload"]
-    filename: str
-    sha256: str | None = None
-    mime: str | None = None
+    filename: str = Field(..., min_length=1, max_length=255)
+    sha256: str | None = Field(None, pattern=r"^[A-Fa-f0-9]{64}$")
+    mime: str | None = Field(None, max_length=127)
+    size_bytes: int = Field(..., ge=1, le=MAX_EVIDENCE_BYTES)
+
+    @field_validator("mime")
+    @classmethod
+    def allowed_mime(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.lower()
+        if normalized not in _EVIDENCE_MIME:
+            raise ValueError("unsupported evidence mime type")
+        return normalized
 
 
 class EvidenceSignResponse(BaseModel):

@@ -19,6 +19,8 @@ from app.websocket import (
 async def simulate_vulnerability_scan(
     target: str,
     scan_type: str = "web",
+    *,
+    user_id: int,
 ) -> dict[str, Any]:
     """Simulate a vulnerability scan with WebSocket event broadcasting.
 
@@ -41,6 +43,7 @@ async def simulate_vulnerability_scan(
             scan_id=scan_id,
             target=target,
             scan_type=scan_type,
+            user_id=user_id,
             initiated_by="user_123",  # Replace with actual user
         )
 
@@ -79,6 +82,7 @@ async def simulate_vulnerability_scan(
                 percent=phase["percent"],
                 message=phase["message"],
                 phase=phase["name"],
+                user_id=user_id,
             )
 
             # Simulate work
@@ -101,6 +105,7 @@ async def simulate_vulnerability_scan(
                     scan_id=scan_id,
                     vulnerability=vulnerability,
                     severity="high",
+                    user_id=user_id,
                 )
 
                 findings.append({"severity": "high", "vulnerability": vulnerability})
@@ -119,6 +124,7 @@ async def simulate_vulnerability_scan(
                     scan_id=scan_id,
                     vulnerability=vulnerability,
                     severity="medium",
+                    user_id=user_id,
                 )
 
                 findings.append({"severity": "medium", "vulnerability": vulnerability})
@@ -129,6 +135,7 @@ async def simulate_vulnerability_scan(
             percent=100,
             message="Scan complete, generating report...",
             phase="finalization",
+            user_id=user_id,
         )
 
         await asyncio.sleep(1)
@@ -149,6 +156,7 @@ async def simulate_vulnerability_scan(
             findings_count=len(findings),
             summary=summary,
             report_url=f"https://api.zypheron.com/scans/{scan_id}/report",
+            user_id=user_id,
         )
 
         return {
@@ -165,12 +173,13 @@ async def simulate_vulnerability_scan(
             scan_id=scan_id,
             error_message=str(e),
             error_type=type(e).__name__,
+            user_id=user_id,
         )
 
         raise
 
 
-async def example_api_endpoint_integration(target: str) -> dict[str, Any]:
+async def example_api_endpoint_integration(target: str, *, user_id: int) -> dict[str, Any]:
     """Example: Start scan from API endpoint with WebSocket notification.
 
     This demonstrates how to integrate WebSocket broadcasting into a
@@ -187,13 +196,14 @@ async def example_api_endpoint_integration(target: str) -> dict[str, Any]:
 
     # Start scan in background
     # In production, use FastAPI BackgroundTasks or Celery
-    asyncio.create_task(simulate_vulnerability_scan(target))
+    asyncio.create_task(simulate_vulnerability_scan(target, user_id=user_id))
 
     # Immediately notify subscribers that scan started
     await broadcast_scan_started(
         scan_id=scan_id,
         target=target,
         scan_type="web",
+        user_id=user_id,
         initiated_by="api",
     )
 
@@ -202,11 +212,11 @@ async def example_api_endpoint_integration(target: str) -> dict[str, Any]:
         "scan_id": scan_id,
         "status": "started",
         "message": "Scan started, subscribe to WebSocket for updates",
-        "websocket_url": f"/ws/scans/{{user_id}}?token={{jwt_token}}",
+        "websocket_url": f"/ws/scans/{user_id}",
     }
 
 
-async def example_batch_scan_integration(targets: list[str]) -> list[dict[str, Any]]:
+async def example_batch_scan_integration(targets: list[str], *, user_id: int) -> list[dict[str, Any]]:
     """Example: Run multiple scans concurrently with WebSocket updates.
 
     Args:
@@ -216,7 +226,7 @@ async def example_batch_scan_integration(targets: list[str]) -> list[dict[str, A
         List of scan results
     """
     # Start all scans concurrently
-    tasks = [simulate_vulnerability_scan(target) for target in targets]
+    tasks = [simulate_vulnerability_scan(target, user_id=user_id) for target in targets]
 
     # Wait for all to complete
     results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -255,6 +265,7 @@ async def start_scan(
         simulate_vulnerability_scan,
         target=request.target,
         scan_type=request.scan_type,
+        user_id=current_user.id,
     )
 
     # Broadcast start immediately
@@ -262,6 +273,7 @@ async def start_scan(
         scan_id=scan_id,
         target=request.target,
         scan_type=request.scan_type,
+        user_id=current_user.id,
         initiated_by=current_user.email,
     )
 
@@ -283,9 +295,10 @@ async def cli_scan_with_streaming(target: str, token: str, user_id: int):
     \"""CLI command that starts scan and streams results.\"""
 
     # Connect to WebSocket
-    uri = f"ws://api.zypheron.com/ws/scans/{user_id}?token={token}"
+    uri = f"ws://api.zypheron.com/ws/scans/{user_id}"
 
     async with websockets.connect(uri) as ws:
+        await ws.send(json.dumps({"command": "auth", "token": token}))
         # Start scan via API
         scan_id = await start_scan_api(target, token)
 

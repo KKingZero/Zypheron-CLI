@@ -63,6 +63,10 @@ zypheron-go/.install-test/
 # Configuration (keep examples)
 *.env
 !.env.example
+# Backup env files have carried live credentials in history.
+.env.bak
+*.env.bak
+**/.env.bak
 
 # Build artifacts
 dist/

@@ -1,0 +1,37 @@
+# Application security risk register
+
+Date: 2026-12-02. Priorities use exposure, reachability, and blast radius. They do not follow scanner severity or a CVSS number. Only validated true positives are ranked. ZY-020 is an explicit non-ranked escalation because the advisory list is large and unread.
+
+ZY-002 and ZY-003 were fixed and retested in this pass. They stay on the register so the original priority is visible. Residual risk for those two is closed, subject to the retest noted below.
+
+## Ranked findings
+
+| ID | Severity | Priority | Exploitability | Reachability | Exposure | Impact | Blast radius | Asset | Mitigations | Confidence | Reasoning |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ZY-001 | High | P1 | Low complexity if history is readable. No app bug required. Validity of each key was not checked. | History only. Files are not at HEAD. | Repository readers, CI, and any mirror. Not an Internet API parameter. | Credential use on OpenAI, Stripe test mode, webhook signing, GCP, and whatever the JWTs were minted for. | Those third-party accounts, and any data they can read. Not proven to be the whole Zypheron production database. | Provider and webhook credentials | Removed from HEAD. Gitignore now blocks `.env.bak`. Gitleaks CI scans full history and can fail. History still holds the blobs. | High for presence. Medium for "still valid". | A long OpenAI-shaped key and a webhook secret in history outrank local parser bugs. Rotation is the only fix that removes the credential. P0 would require evidence the remote is public and the key still works. That evidence was not collected, and the providers were not called. |
+| ZY-004 | Medium | P2 | A later vulnerable commit merges while the job is green. | Every push and PR on the watched branches. | CI | The team trusts a green security workflow. govulncheck already exits 3 locally, and CI would ignore it. | Application and CLI dependencies that the ignored jobs were meant to catch. | Release integrity | Gitleaks is not fail-open. Gosec SARIF can still upload. | High | This is how ZY-005 stays invisible on PRs. It is P2 rather than P1 because it does not, by itself, expose customer data today. Flipping every `\|\| true` without a noise baseline would block unrelated Bandit style hits. |
+| ZY-002 | Medium | P2, remediated | Was not an account takeover. GitHub login could not complete. | `GET /auth/github` when client id and secret are set. | Unauthenticated Internet-facing, feature broken closed. | Loss of GitHub login. CSRF cookie never stored. | That login method. | Authentication | Callback rejected a missing cookie. Cookie is now set on the redirect. Pytest passed. | High | Fail-closed bugs are still P2 when they remove a security control and a login method. Not P1 because no session was issued. |
+| ZY-003 | High if reachable | P2, remediated | Needed a GitHub profile email that is not verified, plus a working state cookie. The cookie was absent, so this was latent. | Callback after state check. | Authenticated GitHub user against the API. | Link or create the Zypheron user for that email and receive a session. | One account. | User accounts | Verified-email helper. Unit test passed. | High for the code. Medium for GitHub's payload. | Fixed together with ZY-002 so repairing the cookie could not open the fallback. |
+| ZY-005 | Medium | P3 | Operator must parse hostile HTML, or a loopback peer must send a hostile WebSocket frame. | Called from `html.Parse` and from the chromedp / desktopbridge module graph. | Local CLI. Desktop client refuses non-loopback URLs. | Process DoS. XSS advisory does not match the text extractor. | One operator machine or one local desktop session. | Developer workstation / CLI | Loopback check. No patch applied. Fixed versions are known from govulncheck only. | High reachability, medium impact | A reachable CVE in a local HTML parser does not outrank history credentials or a fail-open pipeline. Internet-facing API users do not hit this code. |
+| ZY-007 | Low | P3 | Two concurrent accepts with the same unbound invite token. | Authenticated dashboard route. | Authenticated, customer/API-facing. | Extra firm member beyond `max_uses`. | One firm. | Firm membership | Hashed 32-byte token, email bind, entitlement check, same-user idempotency. Counter is not atomic. | Medium | The attacker already has the invite secret. Email-bound invites, which are the careful case, do not split across users. |
+| ZY-006 | Low | P4 | Needs a GitHub release the operator installs, with a matching checksum and a huge expansion. | Updater command. | Local operator, maintainer-controlled artifact. | Disk fill. Path traversal is blocked. | One workstation during update. | CLI binary update | `secureExtractPath`, SHA256SUMS from the same release. No byte cap. No signature. | High on the missing cap, low on external exploitability | Checksum-from-the-same-release is a real trust limit, and it is acceptable for P4. A signature would be defense in depth, not an emergency. |
+| ZY-009 | Info | P4 | Operator sets `EMPIRE_INSECURE_TLS=1`. | Empire client, opt-in. | Local administrative / lab. | MITM of that one lab connection, with a stderr warning on public hosts. | That Empire session. | Lab C2 credential in transit | Default verify on. Warning. Not changed. | High | Product behavior for a pentest CLI. |
+| ZY-008 | Info | P4 | Operator points `OLLAMA_BASE_URL` at a name that resolves to a metadata IP. | Provider init. | Deployment configuration. | Server-side request to that host. | The API host's network position. | API egress | IP literal blocks, suffix blocklist, redirects off. No DNS resolve. No user-controlled URL today. | High | Not an Internet SSRF. |
+
+## Not ranked
+
+| ID | Why it is not a priority |
+| --- | --- |
+| ZY-010 | False positive. Signature holds. Unique Stripe ids make a duplicate insert fail. |
+| ZY-011 through ZY-019, ZY-022 | False positives. Reasons are in the validation write-up. |
+| ZY-013 | False positive on the production path. Wildcard CORS requires explicit `ENVIRONMENT=development`, and an unset variable refuses boot. |
+| ZY-020 | Needs further validation. Do not treat the OSV row count as a backlog of confirmed bugs. Follow up on `nltk~=3.9.0` first if a second pass is funded. |
+| ZY-021 | No defect. Image CVE scan was not run. |
+
+## Smallest set that removes the most real risk
+
+1. Rotate every credential that appeared in `backend/.env.bak`, `frontend/.env.bak`, and `scripts/update-env.ps1` (OpenAI, Stripe test secret, Stripe webhook secret, GCP key, JWTs). Then accept that git history still contains the old values, or rewrite history only as a coordinated step after rotation. Gitignore already stops a new `.env.bak`. This is the one action that addresses ZY-001. It cannot be done inside the application code.
+2. Keep the OAuth cookie and verified-email fixes (ZY-002, ZY-003). Already retested.
+3. Make `govulncheck` fail the security workflow after `golang.org/x/net` and `github.com/gobwas/ws` are bumped (ZY-004 and ZY-005 together). Leave Bandit fail-open until someone triages its noise. Drop `safety` when OSV is wired in. That is the next engineering change, and it was not applied here because the bump was not built and Bandit's current findings are unknown.
+
+Doing only (1) and (2) removes the credential exposure and the authentication defect. (3) is the next smallest step that makes the pipeline tell the truth about the CLI dependencies.

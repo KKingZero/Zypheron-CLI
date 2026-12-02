@@ -1,0 +1,183 @@
+rules:
+  - id: zypheron-sql-interpolated-query
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL is built with an f-string, format, or concatenation. Bind values
+      with placeholders. A table name may be interpolated only from
+      self.ALLOWED_TABLES.
+    metadata:
+      cwe: "CWE-89"
+      category: security
+      likelihood: HIGH
+      impact: HIGH
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute(f"...{$X}...", ...)
+          - pattern: $CUR.execute("..." + $X, ...)
+          - pattern: $CUR.execute("...".format(...), ...)
+          - pattern: $CUR.executemany(f"...{$X}...", ...)
+          - pattern: text(f"...{$X}...")
+          - pattern: text("..." + $X)
+      - pattern-not-inside: |
+          for $T in self.ALLOWED_TABLES:
+            ...
+    paths:
+      exclude:
+        - "**/tests/**"
+        - "**/*_test.py"
+
+  - id: zypheron-shell-invocation
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A shell is invoked. Use subprocess with shell=False and an argument
+      list, or the existing safe executor.
+    metadata:
+      cwe: "CWE-78"
+      category: security
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+      - pattern: subprocess.check_call(..., shell=True, ...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: asyncio.create_subprocess_shell(...)
+    paths:
+      exclude:
+        - "**/tests/**"
+
+  - id: zypheron-dangerous-deserializer
+    languages: [python]
+    severity: ERROR
+    message: >-
+      pickle or an unsafe YAML loader can execute code from data. Use
+      json, or yaml.safe_load.
+    metadata:
+      cwe: "CWE-502"
+      category: security
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: yaml.load(...)
+      - pattern: yaml.unsafe_load(...)
+    paths:
+      exclude:
+        - "**/tests/**"
+
+  - id: zypheron-dynamic-exec
+    languages: [python]
+    severity: ERROR
+    message: eval or exec runs attacker-influenced code. Do not call them on request or file data.
+    metadata:
+      cwe: "CWE-95"
+      category: security
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+    paths:
+      exclude:
+        - "**/tests/**"
+
+  - id: zypheron-jwt-decode-unpinned
+    languages: [python]
+    severity: ERROR
+    message: >-
+      jwt.decode must pass algorithms=[...] so the header cannot select
+      "none" or a different key type.
+    metadata:
+      cwe: "CWE-347"
+      category: security
+    patterns:
+      - pattern: jwt.decode(...)
+      - pattern-not: jwt.decode(..., algorithms=[...], ...)
+      - pattern-not: jwt.decode(..., algorithms=$ALG, ...)
+      - pattern-not-inside: |
+          $KW = {..., "algorithms": $ALG, ...}
+          ...
+          jwt.decode($T, $S, **$KW)
+    paths:
+      exclude:
+        - "**/tests/**"
+
+  - id: zypheron-tls-verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: TLS verification is disabled on an HTTP client. Do not ship verify=False.
+    metadata:
+      cwe: "CWE-295"
+      category: security
+    pattern-either:
+      - pattern: httpx.Client(..., verify=False, ...)
+      - pattern: httpx.AsyncClient(..., verify=False, ...)
+      - pattern: httpx.get(..., verify=False, ...)
+      - pattern: httpx.post(..., verify=False, ...)
+      - pattern: httpx.request(..., verify=False, ...)
+      - pattern: requests.get(..., verify=False, ...)
+      - pattern: requests.post(..., verify=False, ...)
+      - pattern: requests.request(..., verify=False, ...)
+    paths:
+      exclude:
+        - "**/tests/**"
+
+  - id: zypheron-session-missing-expiry
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Session() must set expires_at. A null expiry used to leave the row
+      valid until a separate JWT check. Application code sets both.
+    metadata:
+      cwe: "CWE-613"
+      category: security
+    patterns:
+      - pattern: Session(...)
+      - pattern-not: Session(..., expires_at=$EXP, ...)
+    paths:
+      include:
+        - "**/zypheron-api/app/**"
+
+  - id: zypheron-go-bash-c
+    languages: [go]
+    severity: WARNING
+    message: >-
+      bash -c runs a shell string. The TUI operator console is the known
+      exception. New call sites need an argument vector.
+    metadata:
+      cwe: "CWE-78"
+      category: security
+    pattern-either:
+      - pattern: exec.Command("bash", "-c", $CMD)
+      - pattern: exec.Command("sh", "-c", $CMD)
+      - pattern: exec.CommandContext($CTX, "bash", "-c", $CMD)
+      - pattern: exec.CommandContext($CTX, "sh", "-c", $CMD)
+
+  - id: zypheron-go-insecure-skip-verify
+    languages: [go]
+    severity: WARNING
+    message: >-
+      InsecureSkipVerify disables TLS hostname and certificate checks.
+      Allowed only behind an explicit opt-in that refuses non-local hosts.
+    metadata:
+      cwe: "CWE-295"
+      category: security
+    pattern-either:
+      - pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"
+      - pattern: "$CFG.InsecureSkipVerify = true"
+
+  - id: zypheron-python-weak-hash-password
+    languages: [python]
+    severity: ERROR
+    message: Password hashing must use the shared hash_password wrapper, not MD5 or SHA-1.
+    metadata:
+      cwe: "CWE-916"
+      category: security
+    pattern-either:
+      - pattern: hashlib.md5($P.encode(...)).hexdigest()
+      - pattern: hashlib.sha1($P.encode(...)).hexdigest()
+    paths:
+      exclude:
+        - "**/tests/**"
+        - "**/search/**"

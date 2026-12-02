@@ -16,7 +16,7 @@ MIN_FREE_MB="${ZYPHERON_MIN_FREE_MB:-3072}"  # ~3GB (SecLists + msf + go bin)
 ASSUME_YES="${ZYPHERON_ASSUME_YES:-0}"
 ALLOW_REMOTE_INSTALLERS="${ZYPHERON_ALLOW_REMOTE_INSTALLERS:-0}"
 BUILD_GO="${ZYPHERON_BUILD_GO:-0}"                 # opt-in: build zypheron-go Go CLI
-GO_DL_VERSION="${ZYPHERON_GO_DL_VERSION:-1.24.2}"  # official go.dev tarball fallback
+GO_DL_VERSION="${ZYPHERON_GO_DL_VERSION:-1.26.0}"  # official go.dev tarball fallback
 NUCLEI_VERSION="${ZYPHERON_NUCLEI_VERSION:-v3.6.2}"
 AMASS_VERSION="${ZYPHERON_AMASS_VERSION:-v4.2.0}"
 THEHARVESTER_PIP_SPEC="${ZYPHERON_THEHARVESTER_PIP_SPEC:-theHarvester}"
@@ -422,14 +422,14 @@ else
         # Defensive: handle non-numeric (dev builds, custom wrappers)
         [[ "$maj" =~ ^[0-9]+$ ]] || maj=0
         [[ "$min" =~ ^[0-9]+$ ]] || min=0
-        [ "$maj" -gt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -ge 24 ]; }
+        [ "$maj" -gt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -ge 26 ]; }
     }
 
     if check_go_ver; then
         go_ver_ok=1
     else
         if command -v go >/dev/null 2>&1; then
-            warn "Go $(go version | awk '{print $3}') too old (need >=1.24). Trying apt..."
+            warn "Go $(go version | awk '{print $3}') too old (need >=1.26). Trying apt..."
         else
             info "  Go not found — trying apt golang-go"
         fi
@@ -441,7 +441,7 @@ else
             if install_go_tarball "$GO_DL_VERSION" && check_go_ver; then
                 go_ver_ok=1
             else
-                warn "Go >=1.24 unavailable"
+                warn "Go >=1.26 unavailable"
             fi
         fi
     fi
@@ -506,7 +506,7 @@ else
             record go-build fail
         fi
     else
-        warn "Go >=1.24 unavailable — skipping build"
+        warn "Go >=1.26 unavailable — skipping build"
         record go-build skip
     fi
 fi

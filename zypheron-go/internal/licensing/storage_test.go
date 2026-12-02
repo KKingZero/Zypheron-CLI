@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -42,6 +43,32 @@ func setupTestStorage(t *testing.T) (*Storage, string) {
 	})
 
 	return storage, dbPath
+}
+
+func TestNewStorageFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permission bits")
+	}
+	storage, err := NewStorage()
+	if err != nil {
+		t.Fatalf("NewStorage: %v", err)
+	}
+	t.Cleanup(func() { storage.Close() })
+
+	info, err := os.Stat(overrideDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("database mode = %o, want 0600", info.Mode().Perm())
+	}
+	dirInfo, err := os.Stat(filepath.Dir(overrideDBPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm() != 0700 {
+		t.Fatalf("directory mode = %o, want 0700", dirInfo.Mode().Perm())
+	}
 }
 
 // TestSaveAndLoadSession tests session persistence

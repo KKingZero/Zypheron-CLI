@@ -22,6 +22,18 @@ def hash_password(password: str) -> str:
     return pwd_context.hash(password)
 
 
+def access_token_lifetime() -> timedelta:
+    """Lifetime of a newly issued JWT.
+
+    A configured value of 0 used to mean "until logout". Those sessions never
+    expired. Zero and negative values fall back to 7 days.
+    """
+    minutes = settings.jwt_access_token_expire_minutes
+    if minutes <= 0:
+        minutes = 10080
+    return timedelta(minutes=minutes)
+
+
 def create_access_token(
     data: dict,
     expires_delta: timedelta | None = None,
@@ -30,23 +42,14 @@ def create_access_token(
 
     Args:
         data: Claims to encode in the token
-        expires_delta: Optional expiration time. If None and configured to 0, no expiry.
+        expires_delta: Optional expiration time. Defaults to access_token_lifetime().
 
     Returns:
         Encoded JWT token
     """
     to_encode = data.copy()
-
-    if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
-        to_encode["exp"] = expire
-    elif settings.jwt_access_token_expire_minutes > 0:
-        expire = datetime.now(timezone.utc) + timedelta(
-            minutes=settings.jwt_access_token_expire_minutes
-        )
-        to_encode["exp"] = expire
-    # If expire_minutes is 0, no expiry (until logout)
-
+    lifetime = expires_delta or access_token_lifetime()
+    to_encode["exp"] = datetime.now(timezone.utc) + lifetime
     to_encode["iat"] = datetime.now(timezone.utc)
     return jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 

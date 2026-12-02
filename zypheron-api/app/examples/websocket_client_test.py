@@ -43,20 +43,20 @@ class ScanWebSocketClient:
         self.subscribed_scans = set()
 
     def get_uri(self) -> str:
-        """Get WebSocket URI with authentication.
-
-        Returns:
-            Full WebSocket URI with token parameter
-        """
-        return f"{self.base_url}/ws/scans/{self.user_id}?token={self.token}"
+        """Get WebSocket URI. The credential is sent as the first frame, not the URL."""
+        return f"{self.base_url}/ws/scans/{self.user_id}"
 
     async def connect(self) -> None:
-        """Connect to WebSocket server."""
+        """Connect to WebSocket server and authenticate."""
         uri = self.get_uri()
-        print(f"Connecting to {uri[:50]}...")
+        print(f"Connecting to {uri}...")
 
         try:
             self.websocket = await websockets.connect(uri)
+            await self.websocket.send(json.dumps({
+                "command": "auth",
+                "token": self.token,
+            }))
             print("Connected successfully!")
         except Exception as e:
             print(f"Connection failed: {e}")

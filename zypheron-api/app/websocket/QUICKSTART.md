@@ -40,8 +40,12 @@ async def my_scan_function(scan_id: str):
 
 ```javascript
 const ws = new WebSocket(
-  `ws://localhost:8000/ws/scans/${userId}?token=${jwtToken}`
+  `ws://localhost:8000/ws/scans/${userId}`
 );
+
+ws.onopen = () => {
+  ws.send(JSON.stringify({ command: 'auth', token }));
+};
 
 ws.onmessage = (event) => {
   const { event: eventType, data } = JSON.parse(event.data);
@@ -78,9 +82,10 @@ import json
 import websockets
 
 async def connect():
-    uri = f"ws://localhost:8000/ws/scans/{user_id}?token={token}"
+    uri = f"ws://localhost:8000/ws/scans/{user_id}"
 
     async with websockets.connect(uri) as ws:
+        await ws.send(json.dumps({"command": "auth", "token": token}))
         # Subscribe
         await ws.send(json.dumps({
             "command": "subscribe",

@@ -93,7 +93,7 @@ class DeviceTokenResponse(BaseModel):
     Tokens are only provided when status is 'authorized'.
     """
 
-    status: Literal["pending", "authorized", "expired", "denied"] = Field(
+    status: Literal["pending", "authorized", "expired", "denied", "consumed"] = Field(
         ...,
         description="Current authorization status",
     )
@@ -123,7 +123,7 @@ class DeviceTokenResponse(BaseModel):
     )
     expires_in: int | None = Field(
         None,
-        description="Token expiration in seconds (null for no expiry)",
+        description="CLI token lifetime in seconds. Present when a token is issued.",
     )
 
 

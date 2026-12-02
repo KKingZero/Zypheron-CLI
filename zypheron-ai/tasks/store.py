@@ -158,28 +158,31 @@ class TaskStore:
         session_id: Optional[str] = None,
         task_id: Optional[str] = None,
     ) -> List[TaskRecord]:
-        """Return recent tasks."""
-        clauses: List[str] = []
-        params: List[Any] = []
-        if session_id:
-            clauses.append("session_id = ?")
-            params.append(session_id)
-        if task_id:
-            clauses.append("task_id = ?")
-            params.append(task_id)
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        with self._connect() as conn:
-            rows = conn.execute(
-                f"""
+        """Return recent tasks.
+
+        Filters are separate static statements. Values are bound. The SQL
+        text is not built from the caller's strings.
+        """
+        select_sql = """
                 SELECT task_id, kind, status, session_id, input_summary, provider, model,
                        metadata, created_at, updated_at
                 FROM tasks
-                {where_sql}
-                ORDER BY updated_at DESC
-                LIMIT ?
-                """,
-                (*params, limit),
-            ).fetchall()
+        """
+        order_sql = " ORDER BY updated_at DESC LIMIT ?"
+        if session_id and task_id:
+            statement = select_sql + " WHERE session_id = ? AND task_id = ?" + order_sql
+            params: tuple[Any, ...] = (session_id, task_id, limit)
+        elif session_id:
+            statement = select_sql + " WHERE session_id = ?" + order_sql
+            params = (session_id, limit)
+        elif task_id:
+            statement = select_sql + " WHERE task_id = ?" + order_sql
+            params = (task_id, limit)
+        else:
+            statement = select_sql + order_sql
+            params = (limit,)
+        with self._connect() as conn:
+            rows = conn.execute(statement, params).fetchall()
         return [
             TaskRecord(
                 task_id=row[0],

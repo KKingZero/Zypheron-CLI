@@ -30,7 +30,8 @@ class Session(Base):
         ip_address: IP address of session creation (for security auditing)
         user_agent: Browser/client user agent string
         is_active: Session validity flag
-        expires_at: Session expiration timestamp (null for no expiry)
+        expires_at: Session expiration timestamp. New sessions always set this.
+            A null value is only valid until the JWT exp claim, which get_current_user enforces.
         created_at: Session creation timestamp
         last_activity: Last API activity timestamp
     """
@@ -105,7 +106,11 @@ class Session(Base):
         if self.expires_at is None:
             return True  # No expiry set
 
-        return datetime.now(timezone.utc) < self.expires_at
+        # SQLite returns timezone-naive values. Those timestamps are UTC.
+        expires = self.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) < expires
 
     def invalidate(self) -> None:
         """Invalidate this session (logout)."""

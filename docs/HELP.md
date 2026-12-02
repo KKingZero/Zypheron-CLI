@@ -9,11 +9,11 @@ Start with `zypheron doctor` to diagnose most issues automatically.
 git clone https://github.com/KKingZero/Zypheron-CLI.git
 ```
 
-### Go not installed or too old (need 1.24+)
+### Go not installed or too old (need 1.26+)
 ```bash
 # Ubuntu/Debian
-wget https://go.dev/dl/go1.24.0.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.24.0.linux-amd64.tar.gz
+wget https://go.dev/dl/go1.26.0.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.0.linux-amd64.tar.gz
 echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc && source ~/.bashrc
 
 # macOS

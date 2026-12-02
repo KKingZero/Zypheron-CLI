@@ -31,7 +31,7 @@ class DeviceCode(Base):
         user_code: Short code displayed to the user for entering on another device
         device_info: JSON field storing device metadata (OS, version, hardware, etc.)
         user_id: Foreign key to the user who authorized the device (null until authorized)
-        status: Current status of the device code (pending, authorized, expired, denied)
+        status: Current status of the device code (pending, authorized, consumed, expired, denied)
         expires_at: Timestamp when the device code expires
         created_at: Timestamp when the device code was created
         updated_at: Timestamp when the device code was last updated
@@ -77,7 +77,8 @@ class DeviceCode(Base):
 
     # Status tracking
     # pending: Waiting for user authorization
-    # authorized: User has authorized the device
+    # authorized: User has authorized the device, token not yet issued
+    # consumed: Token was issued; the code cannot be exchanged again
     # expired: Device code has expired
     # denied: User explicitly denied the authorization
     status: Mapped[str] = mapped_column(
@@ -85,7 +86,7 @@ class DeviceCode(Base):
         default="pending",
         nullable=False,
         index=True,
-        comment="Status: pending, authorized, expired, denied",
+        comment="Status: pending, authorized, consumed, expired, denied",
     )
 
     # Timestamps
@@ -159,6 +160,11 @@ class DeviceCode(Base):
     def mark_expired(self) -> None:
         """Mark this device code as expired."""
         self.status = "expired"
+        self.updated_at = datetime.now(timezone.utc)
+
+    def consume(self) -> None:
+        """Mark this device code as exchanged for a CLI token."""
+        self.status = "consumed"
         self.updated_at = datetime.now(timezone.utc)
 
     @staticmethod

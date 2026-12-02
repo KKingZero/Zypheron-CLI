@@ -54,7 +54,7 @@ Ungated autonomous exploitation
 
 **CLI** (`zypheron-go/`)
 
-Go 1.24+. Cobra commands, TUI, tool orchestration. Binary installs to `~/.local/bin/zypheron`.
+Go 1.26+. Cobra commands, TUI, tool orchestration. Binary installs to `~/.local/bin/zypheron`.
 
 </td>
 <td width="50%" valign="top">
@@ -247,7 +247,7 @@ Run `zypheron <command> --help` for flags. Many flows need the matching local to
 
 ## Requirements
 
-- Go **1.24+** (source builds)
+- Go **1.26+** (source builds)
 - Python **3.9+** (AI engine)
 - Linux, macOS, or WSL — Kali-class box recommended for AD / exploit / C2
 

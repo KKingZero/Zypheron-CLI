@@ -22,8 +22,8 @@ Add to `.env`:
 
 ```bash
 REDIS_ENABLED=true
-REDIS_URL=redis://:zypheron_redis_password@localhost:6379/0
-REDIS_PASSWORD=zypheron_redis_password
+REDIS_URL=redis://:$REDIS_PASSWORD@localhost:6379/0
+REDIS_PASSWORD=$REDIS_PASSWORD
 REDIS_HOST=localhost
 REDIS_PORT=6379
 REDIS_DB=0
@@ -44,7 +44,7 @@ REDIS_SSL=true
 - **Container:** zypheron-redis
 - **Port:** 6379
 - **Volume:** `redis_data` (persistent)
-- **Password:** `zypheron_redis_password` (change in production)
+- **Password:** `$REDIS_PASSWORD` (change in production)
 - **Memory limit:** 256MB with LRU eviction
 - **Persistence:** AOF (everysec) + RDB snapshots
 
@@ -52,10 +52,10 @@ REDIS_SSL=true
 
 ```bash
 # Access Redis CLI
-docker exec -it zypheron-redis redis-cli -a zypheron_redis_password
+docker exec -it zypheron-redis redis-cli -a $REDIS_PASSWORD
 
 # Or from host
-redis-cli -h localhost -p 6379 -a zypheron_redis_password
+redis-cli -h localhost -p 6379 -a $REDIS_PASSWORD
 ```
 
 ```
@@ -123,7 +123,7 @@ await redis_client.setex(f"session:{session_id}", 1800, json.dumps(data))
 
 ```bash
 # Backup
-docker exec zypheron-redis redis-cli -a zypheron_redis_password SAVE
+docker exec zypheron-redis redis-cli -a $REDIS_PASSWORD SAVE
 docker cp zypheron-redis:/data/dump.rdb ./redis-backup.rdb
 
 # Restore

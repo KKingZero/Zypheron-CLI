@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -38,8 +39,36 @@ func NewStorage() (*Storage, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := restrictDBFile(dbPath); err != nil {
+		db.Close()
+		return nil, err
+	}
 
 	return s, nil
+}
+
+// restrictDBFile keeps the license database readable only by the owner.
+// Windows has no Unix mode bits; permission failure there is ignored.
+func restrictDBFile(dbPath string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	if err := os.Chmod(filepath.Dir(dbPath), 0700); err != nil {
+		return err
+	}
+	if err := os.Chmod(dbPath, 0600); err != nil {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		path := dbPath + suffix
+		if _, statErr := os.Stat(path); statErr != nil {
+			continue
+		}
+		if err := os.Chmod(path, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var overrideDBPath string

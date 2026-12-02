@@ -38,6 +38,22 @@ const (
 	CurrentVersion = "2.0.0"
 )
 
+// maxArchiveEntryBytes is the most one release file may expand to.
+// A CLI binary is far smaller. The cap stops a checksum-valid archive
+// from filling the disk during extract. Tests lower it.
+var maxArchiveEntryBytes int64 = 256 << 20
+
+func copyLimited(dst io.Writer, src io.Reader) error {
+	n, err := io.CopyN(dst, src, maxArchiveEntryBytes+1)
+	if n > maxArchiveEntryBytes {
+		return fmt.Errorf("archive entry exceeds %d byte limit", maxArchiveEntryBytes)
+	}
+	if err != nil && err != io.EOF {
+		return err
+	}
+	return nil
+}
+
 // UpdateInfo contains information about available updates
 type UpdateInfo struct {
 	CurrentVersion  string    `json:"current_version"`
@@ -440,6 +456,9 @@ func extractZipArchive(archivePath, destDir string) (string, error) {
 			}
 			continue
 		}
+		if file.UncompressedSize64 > uint64(maxArchiveEntryBytes) {
+			return "", fmt.Errorf("archive entry %q exceeds %d byte limit", file.Name, maxArchiveEntryBytes)
+		}
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return "", err
 		}
@@ -452,7 +471,7 @@ func extractZipArchive(archivePath, destDir string) (string, error) {
 			src.Close()
 			return "", err
 		}
-		if _, err := io.Copy(dst, src); err != nil {
+		if err := copyLimited(dst, src); err != nil {
 			src.Close()
 			dst.Close()
 			return "", err
@@ -503,6 +522,9 @@ func extractTarGzArchive(archivePath, destDir string) (string, error) {
 				return "", err
 			}
 		case tar.TypeReg:
+			if header.Size > maxArchiveEntryBytes {
+				return "", fmt.Errorf("archive entry %q exceeds %d byte limit", header.Name, maxArchiveEntryBytes)
+			}
 			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 				return "", err
 			}
@@ -510,7 +532,7 @@ func extractTarGzArchive(archivePath, destDir string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if _, err := io.Copy(dst, tr); err != nil {
+			if err := copyLimited(dst, tr); err != nil {
 				dst.Close()
 				return "", err
 			}

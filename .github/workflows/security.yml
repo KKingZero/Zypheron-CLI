@@ -40,7 +40,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26'
       
       - name: Run Gosec Security Scanner
         uses: securego/gosec@021cc2eae58ed8ea0160ca8beab93648daefc0e7
@@ -95,24 +95,32 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
       
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      
-      - name: Check Python dependencies for vulnerabilities
-        run: |
-          cd zypheron-ai
-          pip install safety
-          safety check --json --file requirements.txt || true
-      
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26'
       
       - name: Check Go dependencies for vulnerabilities
         run: |
           cd zypheron-go
           go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./... || true
+          govulncheck ./...
+
+  semgrep:
+    name: Custom Semgrep
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Semgrep
+        run: pip install 'semgrep==1.177.0'
+      - name: Run custom rules
+        run: |
+          semgrep --metrics=off --quiet --severity ERROR --error \
+            --config security/semgrep/zypheron.yml \
+            --exclude .venv --exclude venv --exclude mcp-venv \
+            --exclude htmlcov --exclude __pycache__ --exclude .tmp \
+            --exclude .pip-cache --exclude docs \
+            zypheron-api/app zypheron-go zypheron-ai

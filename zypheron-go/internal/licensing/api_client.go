@@ -54,12 +54,21 @@ type LoginResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
 	User         struct {
 		ID          string `json:"id"`
 		Email       string `json:"email"`
 		DisplayName string `json:"display_name"`
 		Tier        string `json:"tier"`
 	} `json:"user"`
+}
+
+// expiryFromSeconds uses the server lifetime when it sends one.
+func expiryFromSeconds(expiresIn int, fallback time.Duration) time.Time {
+	if expiresIn > 0 {
+		return time.Now().Add(time.Duration(expiresIn) * time.Second)
+	}
+	return time.Now().Add(fallback)
 }
 
 // Login authenticates with email and password
@@ -75,7 +84,7 @@ func (c *APIClient) Login(email, password string) (*LoginResponse, error) {
 	session := &AuthSession{
 		AccessToken:  resp.AccessToken,
 		RefreshToken: resp.RefreshToken,
-		ExpiresAt:    time.Now().Add(30 * 24 * time.Hour), // 30 days
+		ExpiresAt:    expiryFromSeconds(resp.ExpiresIn, 30*24*time.Hour),
 		UserID:       resp.User.ID,
 		Email:        resp.User.Email,
 	}
@@ -113,6 +122,7 @@ type DeviceLoginResponse struct {
 	UserID       string `json:"user_id,omitempty"`
 	Email        string `json:"email,omitempty"`
 	Tier         string `json:"tier,omitempty"`
+	ExpiresIn    int    `json:"expires_in,omitempty"`
 }
 
 type CLITokenVerifyResponse struct {
@@ -127,6 +137,7 @@ type CLITokenVerifyResponse struct {
 	TokensUsed      int64  `json:"tokens_used"`
 	TokensLimit     int64  `json:"tokens_limit"`
 	TokensRemaining int64  `json:"tokens_remaining"`
+	ExpiresIn       int    `json:"expires_in"`
 }
 
 // RequestDeviceCode initiates device auth flow and returns full response
@@ -178,7 +189,7 @@ func (c *APIClient) PollDeviceAuth(deviceCode string) (*DeviceLoginResponse, err
 		session := &AuthSession{
 			AccessToken:  resp.AccessToken,
 			RefreshToken: resp.RefreshToken,
-			ExpiresAt:    time.Now().Add(30 * 24 * time.Hour),
+			ExpiresAt:    expiryFromSeconds(resp.ExpiresIn, 30*24*time.Hour),
 			UserID:       resp.UserID,
 			Email:        resp.Email,
 		}
@@ -205,7 +216,7 @@ func (c *APIClient) StoreVerifiedCLIToken(token string) (*CLITokenVerifyResponse
 
 	session := &AuthSession{
 		AccessToken: token,
-		ExpiresAt:   time.Now().Add(365 * 24 * time.Hour),
+		ExpiresAt:   expiryFromSeconds(resp.ExpiresIn, 30*24*time.Hour),
 		UserID:      fmt.Sprintf("%d", resp.User.ID),
 		Email:       resp.User.Email,
 	}
@@ -229,6 +240,7 @@ func (c *APIClient) RefreshToken() error {
 	var resp struct {
 		AccessToken string `json:"access_token"`
 		TokenType   string `json:"token_type"`
+		ExpiresIn   int    `json:"expires_in"`
 	}
 
 	if err := c.post("/auth/refresh", req, &resp); err != nil {
@@ -236,7 +248,7 @@ func (c *APIClient) RefreshToken() error {
 	}
 
 	session.AccessToken = resp.AccessToken
-	session.ExpiresAt = time.Now().Add(30 * 24 * time.Hour)
+	session.ExpiresAt = expiryFromSeconds(resp.ExpiresIn, 30*24*time.Hour)
 	c.manager.SetSession(session)
 
 	return nil

@@ -20,7 +20,7 @@ LOG_FILE="${ZYPHERON_INSTALL_LOG:-/var/log/zypheron-install.log}"
 MIN_FREE_MB="${ZYPHERON_MIN_FREE_MB:-3072}"
 ALLOW_REMOTE_INSTALLERS="${ZYPHERON_ALLOW_REMOTE_INSTALLERS:-0}"
 BUILD_GO="${ZYPHERON_BUILD_GO:-0}"
-GO_DL_VERSION="${ZYPHERON_GO_DL_VERSION:-1.24.2}"
+GO_DL_VERSION="${ZYPHERON_GO_DL_VERSION:-1.26.0}"
 NUCLEI_VERSION="${ZYPHERON_NUCLEI_VERSION:-v3.6.2}"
 AMASS_VERSION="${ZYPHERON_AMASS_VERSION:-v4.2.0}"
 ROPPER_PIP_SPEC="${ZYPHERON_ROPPER_PIP_SPEC:-ropper==1.13.13}"
@@ -356,7 +356,7 @@ check_go_ver() {
     maj=$(echo "$gv" | cut -d. -f1); min=$(echo "$gv" | cut -d. -f2)
     [[ "$maj" =~ ^[0-9]+$ ]] || maj=0
     [[ "$min" =~ ^[0-9]+$ ]] || min=0
-    [ "$maj" -gt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -ge 24 ]; }
+    [ "$maj" -gt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -ge 26 ]; }
 }
 
 if [ -z "$GO_SRC" ]; then
@@ -374,7 +374,7 @@ else
         check_go_ver && go_ok=1
     fi
     if [ $go_ok -eq 0 ]; then
-        warn "rpm go version <1.24 — fetching tarball ${GO_DL_VERSION}"
+        warn "rpm go version <1.26 — fetching tarball ${GO_DL_VERSION}"
         install_go_tarball "$GO_DL_VERSION" && check_go_ver && go_ok=1
     fi
     if [ $go_ok -eq 1 ]; then
@@ -417,7 +417,7 @@ else
             record go-build fail
         fi
     else
-        warn "Go >=1.24 unavailable — skipping build"
+        warn "Go >=1.26 unavailable — skipping build"
         record go-build skip
     fi
 fi

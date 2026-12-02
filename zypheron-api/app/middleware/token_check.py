@@ -80,18 +80,21 @@ class TokenQuotaMiddleware:
             # Unauthenticated request, let it proceed (auth middleware will handle)
             return await call_next(request)
 
-        # Check if user has quota.
-        # Availability: fail OPEN on unexpected quota-service errors so a bug
-        # here cannot take down every AI request with a 500. A genuine
-        # over-quota result still returns 429 below.
+        # A quota-service failure must not call the provider. Over-quota is 429.
         try:
             async with async_session_maker() as db:
                 service = TokenTrackingService(db)
                 has_quota = await service.check_quota(user.id)
                 quota_info = None if has_quota else await service.get_quota_info(user.id)
-        except Exception as e:
-            logger.error(f"Quota check failed open: {e}")
-            return await call_next(request)
+        except Exception as exc:
+            logger.error("quota_check_failed_closed", error_type=type(exc).__name__)
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={
+                    "error": "quota_unavailable",
+                    "message": "Token quota could not be verified.",
+                },
+            )
 
         if not has_quota:
             # Quota exceeded, return 429 with upgrade message
@@ -184,8 +187,8 @@ class TokenQuotaMiddleware:
 
                 return user
 
-        except Exception as e:
-            logger.error(f"Error getting user from request: {e}")
+        except Exception as exc:
+            logger.error("quota_user_lookup_failed", error_type=type(exc).__name__)
             return None
 
     def _get_upgrade_message(self, tier: str) -> str:

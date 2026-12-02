@@ -33,16 +33,11 @@ app/websocket/
 const token = "eyJhbGc..."; // JWT token from login
 const userId = 123;
 
-const ws = new WebSocket(`ws://localhost:8000/ws/scans/${userId}?token=${token}`);
+const ws = new WebSocket(`ws://localhost:8000/ws/scans/${userId}`);
 
 ws.onopen = () => {
   console.log('Connected!');
-
-  // Subscribe to a specific scan
-  ws.send(JSON.stringify({
-    command: 'subscribe',
-    scan_id: 'scan-uuid-here'
-  }));
+  ws.send(JSON.stringify({ command: 'auth', token }));
 };
 
 ws.onmessage = (event) => {
@@ -82,9 +77,10 @@ import json
 import websockets
 
 async def connect_to_scans(user_id: int, token: str):
-    uri = f"ws://localhost:8000/ws/scans/{user_id}?token={token}"
+    uri = f"ws://localhost:8000/ws/scans/{user_id}"
 
     async with websockets.connect(uri) as websocket:
+        await websocket.send(json.dumps({"command": "auth", "token": token}))
         # Wait for connected event
         connected = await websocket.recv()
         print(f"Connected: {connected}")
@@ -364,7 +360,7 @@ Rate limit exceeded results in error event (code 4003) but does not close connec
 npm install -g wscat
 
 # Connect (replace with your token and user_id)
-wscat -c "ws://localhost:8000/ws/scans/123?token=eyJhbGc..."
+wscat -c "ws://localhost:8000/ws/scans/123"
 
 # Send commands
 > {"command": "subscribe", "scan_id": "test-scan-123"}
@@ -406,7 +402,7 @@ class ZypheronCLI:
         token = self.get_token()
         user_id = self.get_user_id()
 
-        uri = f"ws://api.zypheron.com/ws/scans/{user_id}?token={token}"
+        uri = f"ws://api.zypheron.com/ws/scans/{user_id}"
 
         async with websockets.connect(uri) as ws:
             # Subscribe
@@ -431,7 +427,7 @@ function useScanStream(scanId: string, token: string, userId: number) {
 
   useEffect(() => {
     const ws = new WebSocket(
-      `ws://localhost:8000/ws/scans/${userId}?token=${token}`
+      `ws://localhost:8000/ws/scans/${userId}`
     );
 
     ws.onopen = () => {

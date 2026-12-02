@@ -94,6 +94,8 @@ class Settings(BaseSettings):
     )
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 10080  # 7 days
+    # Opaque CLI tokens issued by device login and POST /auth/cli-token.
+    cli_token_expire_days: int = 30
 
     def model_post_init(self, __context) -> None:
         """Validate critical security settings after initialization."""
@@ -112,6 +114,17 @@ class Settings(BaseSettings):
             if len(self.jwt_secret_key) < 32:
                 raise ValueError(
                     f"CRITICAL: JWT_SECRET_KEY must be at least 32 characters in {self.environment}"
+                )
+            if (
+                self.database_type == "postgresql"
+                and self.postgres_password in {"zypheron_dev_password", "password", "admin", "CHANGE_ME"}
+            ):
+                raise ValueError(
+                    "CRITICAL: POSTGRES_PASSWORD is a published default. Set a unique password."
+                )
+            if self.redis_password in {"zypheron_redis_password", "password", "admin", "CHANGE_ME"}:
+                raise ValueError(
+                    "CRITICAL: REDIS_PASSWORD is a published default. Set a unique password."
                 )
 
     # API Keys for AI Providers (server-side pool)

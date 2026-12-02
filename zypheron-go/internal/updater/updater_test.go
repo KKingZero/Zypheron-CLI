@@ -3,6 +3,7 @@ package updater
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"io"
 	"os"
@@ -346,6 +347,40 @@ func TestExtractZipArchiveExtractsBinaryWithinDestination(t *testing.T) {
 	}
 	if !strings.HasPrefix(binaryPath, filepath.Join(tempDir, "extract")+string(os.PathSeparator)) {
 		t.Fatalf("binaryPath %q is outside extraction root", binaryPath)
+	}
+}
+
+func TestExtractZipArchiveRejectsOversizedEntry(t *testing.T) {
+	prev := maxArchiveEntryBytes
+	maxArchiveEntryBytes = 16
+	t.Cleanup(func() { maxArchiveEntryBytes = prev })
+
+	tempDir := t.TempDir()
+	archivePath := filepath.Join(tempDir, "huge.zip")
+	createZipArchive(t, archivePath, map[string][]byte{
+		"zypheron": bytes.Repeat([]byte("A"), 17),
+	})
+
+	_, err := extractZipArchive(archivePath, filepath.Join(tempDir, "extract"))
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("extractZipArchive() error = %v, want size-limit rejection", err)
+	}
+}
+
+func TestExtractTarGzArchiveRejectsOversizedEntry(t *testing.T) {
+	prev := maxArchiveEntryBytes
+	maxArchiveEntryBytes = 16
+	t.Cleanup(func() { maxArchiveEntryBytes = prev })
+
+	tempDir := t.TempDir()
+	archivePath := filepath.Join(tempDir, "huge.tar.gz")
+	createTarGzArchive(t, archivePath, map[string][]byte{
+		"zypheron": bytes.Repeat([]byte("A"), 17),
+	})
+
+	_, err := extractTarGzArchive(archivePath, filepath.Join(tempDir, "extract"))
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("extractTarGzArchive() error = %v, want size-limit rejection", err)
 	}
 }
 

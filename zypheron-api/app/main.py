@@ -8,6 +8,8 @@ Entry point for the API server with:
 - Health check endpoint
 """
 
+import asyncio
+import hmac
 import json
 import logging
 import os
@@ -133,6 +135,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     print("✅ Database connections closed")
 
 
+# Interactive docs stay on for local development and tests. Production does not
+# publish /docs, /redoc, or the OpenAPI document.
+_public_docs = settings.environment != "production"
+
 # Create FastAPI application
 app = FastAPI(
     title=settings.app_name,
@@ -140,6 +146,9 @@ app = FastAPI(
     description="Zypheron API - AI-powered vulnerability scanning and security analysis",
     lifespan=lifespan,
     debug=settings.debug,
+    docs_url="/docs" if _public_docs else None,
+    redoc_url="/redoc" if _public_docs else None,
+    openapi_url="/openapi.json" if _public_docs else None,
 )
 
 
@@ -164,7 +173,7 @@ app.add_middleware(RateLimitMiddleware)
 
 # SECURITY (C-02): register the token-quota middleware. It was previously
 # defined but never wired into the app, so quota was never enforced at this
-# layer. It fails open on errors and only blocks genuinely over-quota users.
+# layer. Quota-service errors return 503. A genuine over-quota result is 429.
 add_token_quota_middleware(app)
 
 # Add Prometheus metrics middleware
@@ -184,31 +193,43 @@ app.include_router(firms_router)
 app.include_router(webhooks_router)
 
 
+def metrics_token_matches(presented: str, expected: str | None) -> bool:
+    """Constant-time compare of a presented metrics bearer token."""
+    if not expected or not presented:
+        return False
+    return hmac.compare_digest(presented, expected)
+
+
+def client_may_scrape_metrics(host: str | None, token_valid: bool) -> bool:
+    """Allow a metrics scrape.
+
+    A valid bearer token is enough from any peer. Without a token, only
+    loopback is accepted. Docker bridge addresses such as 172.17.0.1 are not
+    loopback and must present the token.
+    """
+    if token_valid:
+        return True
+    return (host or "") in {"127.0.0.1", "::1"}
+
+
 # Prometheus metrics endpoint (restricted access)
 @app.get("/metrics", tags=["Monitoring"], include_in_schema=False)
 async def metrics_endpoint(request: Request):
     """Prometheus metrics scrape endpoint.
 
-    Restricted to private IPs and/or bearer token for security.
+    Loopback may scrape without a token. Every other peer needs
+    METRICS_SECRET_TOKEN.
     """
     from fastapi.responses import Response
 
     client_ip = request.client.host if request.client else ""
-    is_private_ip = client_ip in ("127.0.0.1", "::1") or client_ip.startswith(
-        ("10.", "172.16.", "172.17.", "172.18.", "172.19.", "172.20.",
-         "172.21.", "172.22.", "172.23.", "172.24.", "172.25.", "172.26.",
-         "172.27.", "172.28.", "172.29.", "172.30.", "172.31.", "192.168.")
-    )
+    presented = ""
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.startswith("Bearer "):
+        presented = auth_header[7:].strip()
+    token_valid = metrics_token_matches(presented, settings.metrics_secret_token)
 
-    # Check bearer token if configured
-    token_valid = False
-    if settings.metrics_secret_token:
-        auth_header = request.headers.get("authorization", "")
-        if auth_header.startswith("Bearer "):
-            token_valid = auth_header[7:] == settings.metrics_secret_token
-
-    # Allow if: private IP, OR valid token
-    if not is_private_ip and not token_valid:
+    if not client_may_scrape_metrics(client_ip, token_valid):
         raise HTTPException(status_code=404)
 
     return Response(
@@ -225,18 +246,16 @@ async def health_check() -> dict:
     Returns:
         Dictionary with status, version, and component health
     """
-    import time as _time
-
     components = {}
 
-    # Database check
+    # Database check. Status only — never the exception text.
     try:
         from app.core.database import async_session_maker
         async with async_session_maker() as session:
             from sqlalchemy import text
             await session.execute(text("SELECT 1"))
         components["database"] = "healthy"
-    except Exception as e:
+    except Exception:
         components["database"] = "unhealthy"
 
     # Redis check
@@ -249,34 +268,13 @@ async def health_check() -> dict:
     except Exception:
         components["redis"] = "unavailable"
 
-    # Stripe check
-    if settings.stripe_secret_key:
-        components["stripe"] = "configured"
-    else:
-        components["stripe"] = "not_configured"
-
-    # Cache stats
     try:
         from app.services.cache import get_cache_service
         cache = get_cache_service()
-        cache_stats = await cache.get_stats()
-        components["cache"] = {
-            "backend": cache_stats.get("backend", "unknown"),
-            "size": cache_stats.get("size", 0),
-            "hit_rate": cache_stats.get("metrics", {}).get("hit_rate_percent", 0),
-        }
+        await cache.get_stats()
+        components["cache"] = "healthy"
     except Exception:
         components["cache"] = "unavailable"
-
-    # AI proxy provider health
-    try:
-        from app.routers.ai_proxy import _load_balancer
-        if _load_balancer:
-            components["ai_providers"] = _load_balancer.get_pool_stats()
-        else:
-            components["ai_providers"] = "not_initialized"
-    except Exception:
-        components["ai_providers"] = "unavailable"
 
     overall = "healthy" if components.get("database") == "healthy" else "degraded"
 
@@ -284,7 +282,6 @@ async def health_check() -> dict:
         "status": overall,
         "service": settings.app_name,
         "version": settings.app_version,
-        "environment": settings.environment,
         "components": components,
     }
 
@@ -297,13 +294,70 @@ async def root() -> dict:
     Returns:
         Dictionary with API metadata and links
     """
-    return {
+    body = {
         "service": settings.app_name,
         "version": settings.app_version,
-        "docs": "/docs",
         "health": "/health",
         "message": "Welcome to Zypheron API - AI-powered vulnerability scanning",
     }
+    if _public_docs:
+        body["docs"] = "/docs"
+    return body
+
+
+_WS_AUTH_FRAME_LIMIT = 8192
+_WS_AUTH_TIMEOUT_SECONDS = 10
+
+
+async def _reject_websocket(
+    websocket: WebSocket,
+    *,
+    already_accepted: bool,
+    message: str,
+    code: int,
+) -> None:
+    """Send a close frame. Accept first only when the handshake is still open."""
+    if not already_accepted:
+        await websocket.accept()
+    await scan_manager.send_event(websocket, create_error_event(message, code))
+    await websocket.close(code=code, reason=message)
+
+
+async def _websocket_access_token(websocket: WebSocket) -> tuple[str | None, bool]:
+    """Read a credential from Authorization or the first client frame.
+
+    Query-string tokens are ignored. Returns (token, already_accepted).
+    """
+    header = websocket.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        token = header[7:].strip()
+        if token:
+            return token, False
+
+    await websocket.accept()
+    try:
+        raw = await asyncio.wait_for(
+            websocket.receive_text(),
+            timeout=_WS_AUTH_TIMEOUT_SECONDS,
+        )
+    except (asyncio.TimeoutError, WebSocketDisconnect):
+        return None, True
+
+    if len(raw) > _WS_AUTH_FRAME_LIMIT:
+        logger.warning("WebSocket auth frame exceeded size cap")
+        return None, True
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        logger.warning("WebSocket auth frame was not JSON (length=%s)", len(raw))
+        return None, True
+    if not isinstance(payload, dict) or payload.get("command") != "auth":
+        logger.warning("WebSocket auth frame missing auth command")
+        return None, True
+    token = payload.get("token")
+    if not isinstance(token, str) or not token.strip():
+        return None, True
+    return token.strip(), True
 
 
 # WebSocket endpoint for real-time scan updates
@@ -311,7 +365,6 @@ async def root() -> dict:
 async def websocket_scan_updates(
     websocket: WebSocket,
     user_id: int,
-    token: str,
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """WebSocket endpoint for authenticated real-time vulnerability scan updates.
@@ -320,12 +373,13 @@ async def websocket_scan_updates(
     authentication and license validation.
 
     Authentication:
-    - Requires JWT token via query parameter: ?token=<jwt>
+    - Authorization: Bearer header, or a first frame {"command":"auth","token":"..."}
+    - Query-string tokens are ignored
     - Validates token and verifies user_id matches
     - Checks for active license and websocket_streaming feature
 
     Protocol:
-    - Client connects: /ws/scans/{user_id}?token=<jwt>
+    - Client connects: /ws/scans/{user_id}
     - Server validates and sends connected event
     - Client sends commands:
       - {"command": "subscribe", "scan_id": "uuid"} - Subscribe to scan
@@ -351,71 +405,66 @@ async def websocket_scan_updates(
     Args:
         websocket: WebSocket connection
         user_id: User identifier for authentication verification
-        token: JWT token for authentication
         db: Database session
 
     Example:
-        # JavaScript client
-        const ws = new WebSocket('ws://localhost:8000/ws/scans/123?token=eyJ...');
-
+        const ws = new WebSocket('ws://localhost:8000/ws/scans/123');
         ws.onopen = () => {
-            // Subscribe to a scan
-            ws.send(JSON.stringify({
-                command: 'subscribe',
-                scan_id: 'scan-uuid-here'
-            }));
-        };
-
-        ws.onmessage = (event) => {
-            const message = JSON.parse(event.data);
-            console.log('Event:', message.event, message.data);
+            ws.send(JSON.stringify({ command: 'auth', token: jwt }));
         };
     """
-    # Authenticate the connection
+    token, already_accepted = await _websocket_access_token(websocket)
+    if not token:
+        logger.warning("WebSocket authentication failed for user_id=%s", user_id)
+        await _reject_websocket(
+            websocket,
+            already_accepted=already_accepted,
+            message="Authentication failed",
+            code=4001,
+        )
+        return
+
     auth_result = await scan_manager.authenticate(token, db)
 
     if not auth_result:
-        # Authentication failed - send error and close
-        logger.warning(f"WebSocket authentication failed for user_id={user_id}")
-        await websocket.accept()  # Must accept before sending/closing
-        await scan_manager.send_event(
+        logger.warning("WebSocket authentication failed for user_id=%s", user_id)
+        await _reject_websocket(
             websocket,
-            create_error_event("Authentication failed", 4001),
+            already_accepted=already_accepted,
+            message="Authentication failed",
+            code=4001,
         )
-        await websocket.close(code=4001, reason="Authentication failed")
         return
 
     user, license = auth_result
 
-    # Verify user_id matches token
     if user.id != user_id:
-        logger.warning(
-            f"WebSocket user_id mismatch: token={user.id}, path={user_id}"
-        )
-        await websocket.accept()
-        await scan_manager.send_event(
+        logger.warning("WebSocket user_id mismatch for path user_id=%s", user_id)
+        await _reject_websocket(
             websocket,
-            create_error_event("User ID mismatch", 4001),
+            already_accepted=already_accepted,
+            message="User ID mismatch",
+            code=4001,
         )
-        await websocket.close(code=4001, reason="User ID mismatch")
         return
 
-    # Validate license has websocket_streaming feature
     is_valid, error_msg = scan_manager.validate_license_feature(license)
     if not is_valid:
-        logger.warning(
-            f"WebSocket license validation failed for user {user_id}: {error_msg}"
-        )
-        await websocket.accept()
-        await scan_manager.send_event(
+        logger.warning("WebSocket license validation failed for user %s", user_id)
+        await _reject_websocket(
             websocket,
-            create_error_event(error_msg or "License validation failed", 4002),
+            already_accepted=already_accepted,
+            message=error_msg or "License validation failed",
+            code=4002,
         )
-        await websocket.close(code=4002, reason=error_msg or "License validation failed")
         return
 
-    # Accept connection and register
-    connection_id = await scan_manager.connect(websocket, user, license)
+    connection_id = await scan_manager.connect(
+        websocket,
+        user,
+        license,
+        already_accepted=already_accepted,
+    )
 
     # Send connected event
     await scan_manager.send_event(
@@ -449,7 +498,11 @@ async def websocket_scan_updates(
                     command_data,
                 )
             except json.JSONDecodeError:
-                logger.warning(f"Invalid JSON from user {user.id}: {data}")
+                logger.warning(
+                    "Invalid JSON from user %s (length=%s)",
+                    user.id,
+                    len(data),
+                )
                 await scan_manager.send_event(
                     websocket,
                     create_error_event("Invalid JSON format"),
@@ -457,9 +510,13 @@ async def websocket_scan_updates(
 
     except WebSocketDisconnect:
         scan_manager.disconnect(websocket, user.id)
-        logger.info(f"WebSocket disconnected for user: {user.id}")
-    except Exception as e:
-        logger.error(f"WebSocket error for user {user.id}: {e}", exc_info=True)
+        logger.info("WebSocket disconnected for user %s", user.id)
+    except Exception as exc:
+        logger.error(
+            "WebSocket error for user %s (%s)",
+            user.id,
+            type(exc).__name__,
+        )
         scan_manager.disconnect(websocket, user.id)
 
 
@@ -486,7 +543,6 @@ async def not_found_handler(request, exc) -> JSONResponse:
         content={
             "error": "Not Found",
             "message": "The requested resource was not found",
-            "path": str(request.url),
         },
     )
 

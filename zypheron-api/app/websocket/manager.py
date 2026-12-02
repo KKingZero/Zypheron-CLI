@@ -128,7 +128,11 @@ class ScanConnectionManager:
         session = result.scalar_one_or_none()
 
         if not session or not session.is_valid():
-            logger.warning(f"Invalid or expired session for user {user_id}")
+            logger.warning("Invalid or expired session for user %s", user_id)
+            return None
+
+        if session.user_id != user_id_int:
+            logger.warning("WebSocket session row does not match token subject")
             return None
 
         # Get user from database
@@ -194,6 +198,8 @@ class ScanConnectionManager:
         websocket: WebSocket,
         user: User,
         license: License,
+        *,
+        already_accepted: bool = False,
     ) -> str:
         """Accept and register a new WebSocket connection.
 
@@ -201,11 +207,14 @@ class ScanConnectionManager:
             websocket: WebSocket connection to accept
             user: Authenticated user
             license: User's license
+            already_accepted: True when the endpoint accepted the socket to
+                read a first-message credential.
 
         Returns:
             Connection ID
         """
-        await websocket.accept()
+        if not already_accepted:
+            await websocket.accept()
 
         # Generate unique connection ID
         connection_id = str(uuid.uuid4())
@@ -375,22 +384,19 @@ class ScanConnectionManager:
         self,
         scan_id: str,
         event: ScanEvent,
+        *,
+        owner_user_id: int,
     ) -> None:
-        """Broadcast an event to all subscribers of a scan.
+        """Send an event only to the owning user, and only if they subscribed.
 
-        Args:
-            scan_id: Scan ID to broadcast to
-            event: Event to broadcast
+        A subscription to a scan id does not deliver another user's events.
         """
-        if scan_id not in self.scan_subscriptions:
-            logger.debug(f"No subscribers for scan {scan_id}")
+        subscribers = self.scan_subscriptions.get(scan_id)
+        if not subscribers or owner_user_id not in subscribers:
+            logger.debug("Dropping scan event; owner is not subscribed")
             return
 
-        subscriber_ids = self.scan_subscriptions[scan_id].copy()
-        logger.debug(f"Broadcasting to {len(subscriber_ids)} subscribers of scan {scan_id}")
-
-        for user_id in subscriber_ids:
-            await self.send_to_user(user_id, event)
+        await self.send_to_user(owner_user_id, event)
 
     def check_rate_limit(self, user_id: int, tier: str) -> bool:
         """Check if user is within rate limit for messages.

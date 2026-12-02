@@ -43,7 +43,7 @@ DATABASE_TYPE=postgresql
 POSTGRES_HOST=localhost
 POSTGRES_PORT=5432
 POSTGRES_USER=zypheron
-POSTGRES_PASSWORD=zypheron_dev_password
+POSTGRES_PASSWORD=  # required; generate with: openssl rand -base64 24
 POSTGRES_DB=zypheron
 ```
 
