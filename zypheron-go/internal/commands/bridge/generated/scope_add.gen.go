@@ -23,6 +23,14 @@ func AddScopeCmd() *cobra.Command {
 		Use:   "add",
 		Short: "Add a scope rule.",
 	}
+	var flagKind string
+	cmd.Flags().StringVar(&flagKind, "kind", "", "Rule kind: domain, ip_cidr, url_prefix, or host")
+	_ = cmd.MarkFlagRequired("kind")
+	var flagValue string
+	cmd.Flags().StringVar(&flagValue, "value", "", "Authorized target value")
+	_ = cmd.MarkFlagRequired("value")
+	var flagNotes string
+	cmd.Flags().StringVar(&flagNotes, "notes", "", "Optional scope notes")
 	jsonOut := false
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit JSON instead of a table.")
 
@@ -54,11 +62,36 @@ func AddScopeCmd() *cobra.Command {
 		_ = client
 		_ = jsonOut
 
-		resp, err := client.Do(ctx, "POST", path, nil)
+		var requestBody any
+		bodyFields := map[string]any{}
+		if flagKind != "" {
+			bodyFields["kind"] = flagKind
+		}
+		if flagValue != "" {
+			bodyFields["value"] = flagValue
+		}
+		if flagNotes != "" {
+			bodyFields["notes"] = flagNotes
+		}
+		requestBody = bodyFields
+		resp, err := client.Do(ctx, "POST", path, requestBody)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			var apiErr struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&apiErr); err == nil && apiErr.Message != "" {
+				return fmt.Errorf("desktop API: HTTP %d (%s): %s", resp.StatusCode, apiErr.Code, apiErr.Message)
+			}
+			return fmt.Errorf("desktop API: HTTP %d", resp.StatusCode)
+		}
+		if resp.StatusCode == 204 {
+			return nil
+		}
 		var body json.RawMessage
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 			return fmt.Errorf("decode response: %w", err)

@@ -29,10 +29,11 @@ type XCLI struct {
 
 // FlagSpec models a single CLI flag (also used inline in the YAML).
 type FlagSpec struct {
-	Name    string `yaml:"name"`
-	Type    string `yaml:"type"`
-	Default any    `yaml:"default,omitempty"`
-	Help    string `yaml:"help,omitempty"`
+	Name     string `yaml:"name"`
+	Type     string `yaml:"type"`
+	Default  any    `yaml:"default,omitempty"`
+	Help     string `yaml:"help,omitempty"`
+	Required bool   `yaml:"required,omitempty"`
 }
 
 // Parameter is one OpenAPI operation parameter we project into Cobra flags.
@@ -44,6 +45,7 @@ type Parameter struct {
 	FlagName string
 	FlagType string // string | int | bool
 	Help     string
+	Default  any
 }
 
 // Operation is the fully-resolved descriptor handed to the template.
@@ -82,11 +84,11 @@ type rawOperation struct {
 }
 
 type rawParameter struct {
-	Name     string                 `yaml:"name"`
-	In       string                 `yaml:"in"`
-	Required bool                   `yaml:"required"`
-	Schema   map[string]any         `yaml:"schema"`
-	Other    map[string]any         `yaml:",inline"`
+	Name     string         `yaml:"name"`
+	In       string         `yaml:"in"`
+	Required bool           `yaml:"required"`
+	Schema   map[string]any `yaml:"schema"`
+	Other    map[string]any `yaml:",inline"`
 }
 
 type rawResponse struct {
@@ -214,6 +216,17 @@ func buildOperation(method, path string, ro rawOperation, pathParams []rawParame
 	// Detect request body (presence indicates we need a --body flag).
 	if len(ro.RequestBody) > 0 {
 		op.HasBody = true
+		for _, f := range ro.XCLI.Flags {
+			flagType := f.Type
+			if flagType != "int" && flagType != "bool" {
+				flagType = "string"
+			}
+			op.Parameters = append(op.Parameters, Parameter{
+				Name: f.Name, In: "body", Required: f.Required, GoType: flagType,
+				FlagName: strings.ReplaceAll(f.Name, "_", "-"), FlagType: flagType,
+				Help: f.Help, Default: f.Default,
+			})
+		}
 	}
 	// Default to ListXxx returning []T for GET-list endpoints; otherwise
 	// the generated command just dumps the raw decoded JSON.
@@ -375,6 +388,7 @@ func {{.FuncName}}() *cobra.Command {
 	cmd.Flags().IntVar(&flag{{title .Name}}, {{printf "%q" .FlagName}}, 0, {{printf "%q" .Help}})
 {{else if eq .FlagType "bool"}}	var flag{{title .Name}} bool
 	cmd.Flags().BoolVar(&flag{{title .Name}}, {{printf "%q" .FlagName}}, false, {{printf "%q" .Help}})
+{{end}}{{if .Required}}	_ = cmd.MarkFlagRequired({{printf "%q" .FlagName}})
 {{end}}{{end}}	jsonOut := false
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit JSON instead of a table.")
 
@@ -410,11 +424,28 @@ func {{.FuncName}}() *cobra.Command {
 		_ = client
 		_ = jsonOut
 
-		resp, err := client.Do(ctx, {{printf "%q" .Method}}, path, nil)
+		var requestBody any
+{{if .HasBody}}		bodyFields := map[string]any{}
+{{range .Parameters}}{{if eq .In "body"}}{{if eq .FlagType "string"}}		if flag{{title .Name}} != "" { bodyFields[{{printf "%q" .Name}}] = flag{{title .Name}} }
+{{else if eq .FlagType "int"}}		if c.Flags().Changed({{printf "%q" .FlagName}}) || flag{{title .Name}} != 0 { bodyFields[{{printf "%q" .Name}}] = flag{{title .Name}} }
+{{else if eq .FlagType "bool"}}		if c.Flags().Changed({{printf "%q" .FlagName}}) { bodyFields[{{printf "%q" .Name}}] = flag{{title .Name}} }
+{{end}}{{end}}{{end}}		requestBody = bodyFields
+{{end}}		resp, err := client.Do(ctx, {{printf "%q" .Method}}, path, requestBody)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			var apiErr struct {
+				Code string ` + "`json:\"code\"`" + `
+				Message string ` + "`json:\"message\"`" + `
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&apiErr); err == nil && apiErr.Message != "" {
+				return fmt.Errorf("desktop API: HTTP %d (%s): %s", resp.StatusCode, apiErr.Code, apiErr.Message)
+			}
+			return fmt.Errorf("desktop API: HTTP %d", resp.StatusCode)
+		}
+		if resp.StatusCode == 204 { return nil }
 		var body json.RawMessage
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 			return fmt.Errorf("decode response: %w", err)

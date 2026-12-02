@@ -251,6 +251,10 @@ paths:
       x-cli:
         command: ["scope", "add"]
         output: table_or_json
+        flags:
+          - { name: kind, type: string, required: true, help: "Rule kind: domain, ip_cidr, url_prefix, or host" }
+          - { name: value, type: string, required: true, help: "Authorized target value" }
+          - { name: notes, type: string, help: "Optional scope notes" }
       requestBody:
         required: true
         content:
@@ -327,6 +331,33 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Scan'
+    post:
+      tags: [scans]
+      operationId: startScan
+      summary: Start a scoped scan in Zypheron Desktop.
+      x-cli:
+        command: ["scans", "start"]
+        output: table_or_json
+        flags:
+          - { name: target, type: string, required: true, help: "Authorized target host, CIDR, or URL" }
+          - { name: tool, type: string, help: "Scanner/tool id (defaults to nmap)" }
+          - { name: project_id, type: string, help: "Desktop project id (defaults to selected project)" }
+          - { name: priority, type: int, help: "Queue priority from 0 to 3" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScanStartRequest'
+      responses:
+        '202':
+          description: Scan queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scan'
+        '400':
+          $ref: '#/components/responses/BadRequest'
 
   /v1/scans/{id}:
     parameters:
@@ -345,6 +376,30 @@ paths:
       responses:
         '200':
           description: Scan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scan'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/scans/{id}/cancel:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [scans]
+      operationId: cancelScan
+      summary: Cancel a queued or running Desktop scan.
+      x-cli:
+        command: ["scans", "cancel"]
+        output: table_or_json
+      responses:
+        '200':
+          description: Cancelled scan.
           content:
             application/json:
               schema:
@@ -479,6 +534,8 @@ paths:
       x-cli:
         command: ["approvals", "deny"]
         output: table_or_json
+        flags:
+          - { name: reason, type: string, help: "Reason for denial" }
       requestBody:
         required: false
         content:
@@ -518,6 +575,123 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Session'
+
+  /v1/projects:
+    get:
+      tags: [projects]
+      operationId: listProjects
+      summary: List Desktop projects.
+      x-cli:
+        command: ["projects", "list"]
+        output: table_or_json
+      responses:
+        '200':
+          description: Projects.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Project'
+
+  /v1/projects/{id}/select:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [projects]
+      operationId: selectProject
+      summary: Select the project used by subsequent Desktop commands.
+      x-cli:
+        command: ["projects", "select"]
+        output: table_or_json
+      responses:
+        '200':
+          description: Selected project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/reports:
+    get:
+      tags: [reports]
+      operationId: listReports
+      summary: List generated Desktop reports.
+      x-cli:
+        command: ["reports", "list"]
+        output: table_or_json
+      parameters:
+        - in: query
+          name: project_id
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Reports.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Report'
+    post:
+      tags: [reports]
+      operationId: generateReport
+      summary: Generate and persist a Desktop report.
+      x-cli:
+        command: ["reports", "generate"]
+        output: table_or_json
+        flags:
+          - { name: project_id, type: string, help: "Desktop project id (defaults to selected project)" }
+          - { name: format, type: string, help: "pdf, html, markdown, json, or dradis-xml" }
+          - { name: report_type, type: string, help: "Report type label" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportGenerateRequest'
+      responses:
+        '201':
+          description: Generated report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+
+  /v1/workspace/navigate:
+    post:
+      tags: [workspace]
+      operationId: navigateWorkspace
+      summary: Focus a supported Desktop workspace route.
+      x-cli:
+        command: ["workspace", "open"]
+        output: table_or_json
+        flags:
+          - { name: route, type: string, required: true, help: "Desktop route, for example /dashboard?view=surface" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceNavigateRequest'
+      responses:
+        '200':
+          description: Workspace focused.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [route]
+                properties:
+                  route:
+                    type: string
 
 components:
   securitySchemes:
@@ -716,6 +890,78 @@ components:
           format: date-time
         finding_count:
           type: integer
+
+    ScanStartRequest:
+      type: object
+      required: [target]
+      properties:
+        target:
+          type: string
+        tool:
+          type: string
+          default: nmap
+        project_id:
+          type: string
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 3
+        options:
+          type: object
+          additionalProperties: true
+
+    Project:
+      type: object
+      required: [id, name]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        target_url:
+          type: string
+        status:
+          type: string
+
+    Report:
+      type: object
+      required: [id, project_id, title, format, file_path, generated_at]
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        title:
+          type: string
+        report_type:
+          type: string
+        format:
+          type: string
+        file_path:
+          type: string
+        generated_at:
+          type: integer
+
+    ReportGenerateRequest:
+      type: object
+      properties:
+        project_id:
+          type: string
+        format:
+          type: string
+          enum: [pdf, html, markdown, json, dradis-xml]
+          default: html
+        report_type:
+          type: string
+          default: technical
+
+    WorkspaceNavigateRequest:
+      type: object
+      required: [route]
+      properties:
+        route:
+          type: string
 
     Finding:
       type: object

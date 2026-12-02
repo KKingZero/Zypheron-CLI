@@ -26,6 +26,7 @@ func ApproveApprovalCmd() *cobra.Command {
 	}
 	var flagId string
 	cmd.Flags().StringVar(&flagId, "id", "", "id parameter (path)")
+	_ = cmd.MarkFlagRequired("id")
 	jsonOut := false
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit JSON instead of a table.")
 
@@ -58,11 +59,25 @@ func ApproveApprovalCmd() *cobra.Command {
 		_ = client
 		_ = jsonOut
 
-		resp, err := client.Do(ctx, "POST", path, nil)
+		var requestBody any
+		resp, err := client.Do(ctx, "POST", path, requestBody)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			var apiErr struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&apiErr); err == nil && apiErr.Message != "" {
+				return fmt.Errorf("desktop API: HTTP %d (%s): %s", resp.StatusCode, apiErr.Code, apiErr.Message)
+			}
+			return fmt.Errorf("desktop API: HTTP %d", resp.StatusCode)
+		}
+		if resp.StatusCode == 204 {
+			return nil
+		}
 		var body json.RawMessage
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 			return fmt.Errorf("decode response: %w", err)

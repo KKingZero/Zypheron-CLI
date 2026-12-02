@@ -18,9 +18,19 @@ func RegisterGenerated(parent *cobra.Command) {
 	findingsGroup.AddCommand(GetFindingCmd())
 	findingsGroup.AddCommand(ListFindingsCmd())
 	parent.AddCommand(findingsGroup)
+	projectsGroup := &cobra.Command{Use: "projects", Short: "projects commands"}
+	projectsGroup.AddCommand(ListProjectsCmd())
+	projectsGroup.AddCommand(SelectProjectCmd())
+	parent.AddCommand(projectsGroup)
+	reportsGroup := &cobra.Command{Use: "reports", Short: "reports commands"}
+	reportsGroup.AddCommand(GenerateReportCmd())
+	reportsGroup.AddCommand(ListReportsCmd())
+	parent.AddCommand(reportsGroup)
 	scansGroup := &cobra.Command{Use: "scans", Short: "scans commands"}
+	scansGroup.AddCommand(CancelScanCmd())
 	scansGroup.AddCommand(GetScanCmd())
 	scansGroup.AddCommand(ListScansCmd())
+	scansGroup.AddCommand(StartScanCmd())
 	parent.AddCommand(scansGroup)
 	scopeGroup := &cobra.Command{Use: "scope", Short: "scope commands"}
 	scopeGroup.AddCommand(AddScopeCmd())
@@ -31,4 +41,7 @@ func RegisterGenerated(parent *cobra.Command) {
 	sessionsGroup := &cobra.Command{Use: "sessions", Short: "sessions commands"}
 	sessionsGroup.AddCommand(ListSessionsCmd())
 	parent.AddCommand(sessionsGroup)
+	workspaceGroup := &cobra.Command{Use: "workspace", Short: "workspace commands"}
+	workspaceGroup.AddCommand(NavigateWorkspaceCmd())
+	parent.AddCommand(workspaceGroup)
 }
